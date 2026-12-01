@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -11,14 +12,14 @@ import (
 	"github.com/G1oow/Reality-ONE/internal/model"
 )
 
-func simApp(t *testing.T) *tview.Application {
+func simApp(t *testing.T) (*tview.Application, tcell.SimulationScreen) {
 	t.Helper()
 	sim := tcell.NewSimulationScreen("UTF-8")
 	if err := sim.Init(); err != nil {
 		t.Fatalf("初始化模拟屏幕失败: %v", err)
 	}
 	sim.SetSize(120, 40)
-	return tview.NewApplication().SetScreen(sim)
+	return tview.NewApplication().SetScreen(sim), sim
 }
 
 func sampleReport() *model.Report {
@@ -78,7 +79,7 @@ func sampleReport() *model.Report {
 
 // TestPagesRender 是构造性冒烟测试：所有页面都能建起来并在真实事件循环里完成绘制，不 panic。
 func TestPagesRender(t *testing.T) {
-	app := simApp(t)
+	app, _ := simApp(t)
 	a := New(app, config.Default())
 
 	done := make(chan struct{})
@@ -110,7 +111,7 @@ func TestPagesRender(t *testing.T) {
 }
 
 func TestMenuHasAllFiveEntries(t *testing.T) {
-	app := simApp(t)
+	app, _ := simApp(t)
 	a := New(app, config.Default())
 	list, ok := findList(a.buildMenu())
 	if !ok {
@@ -150,4 +151,50 @@ func TestProgressBarEdges(t *testing.T) {
 	if got := progressBar(99, 10, 4); got != "[green]████[-][gray][-]" {
 		t.Fatalf("超出进度应夹满: %q", got)
 	}
+}
+
+// TestMenuRendersOnScreen 真正读取模拟屏内容，确认菜单文字画到了终端上。
+func TestMenuRendersOnScreen(t *testing.T) {
+	app, sim := simApp(t)
+	New(app, config.Default())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = app.Run()
+	}()
+	defer func() {
+		app.Stop()
+		<-done
+	}()
+
+	app.QueueUpdateDraw(func() {})
+
+	cells, width, height := sim.GetContents()
+	// CJK 在模拟屏里是双宽字符，每个字后面会跟一个填充格，比对前先抹掉所有空格。
+	compact := strings.NewReplacer(" ", "", "\u3000", "").Replace(screenText(cells, width, height))
+	for _, want := range []string{"Reality-ONE", "快速体检", "网段扫描", "候选池", "设置", "关于", "退出"} {
+		if !strings.Contains(compact, want) {
+			t.Fatalf("屏幕上应出现 %q，实际内容：\n%s", want, compact)
+		}
+	}
+}
+
+func screenText(cells []tcell.SimCell, width, height int) string {
+	var sb strings.Builder
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			idx := y*width + x
+			if idx >= len(cells) {
+				break
+			}
+			if len(cells[idx].Runes) == 0 {
+				sb.WriteByte(' ')
+				continue
+			}
+			sb.WriteString(string(cells[idx].Runes))
+		}
+		sb.WriteByte('\n')
+	}
+	return sb.String()
 }
