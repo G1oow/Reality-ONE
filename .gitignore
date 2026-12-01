@@ -1,0 +1,11 @@
+# 构建产物
+/dist/
+/reality-one
+/reality-one.exe
+*.exe
+
+# 本地状态（默认写在系统配置目录，这里以防有人在仓库里跑）
+config.json
+last-run.json
+*.csv
+*.log
