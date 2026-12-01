@@ -80,22 +80,70 @@ var cdnPrefixes = mustPrefixes(
 )
 
 // hotDomains 是自写的高知名度域名清单：使用人群多、易被识别，作伪装域名不推荐。
+// 判定按后缀匹配（x.com 会命中 www.x.com），所以这里只放注册域，不放子域。
+// 收录口径：全球级流量站、各国大厂与门户、主流媒体、政府/名校、支付与银行、云与 CDN 厂商。
 var hotDomains = []string{
+	// 全球级流量
 	"google.com", "youtube.com", "facebook.com", "instagram.com", "twitter.com", "x.com",
 	"wikipedia.org", "amazon.com", "apple.com", "microsoft.com", "netflix.com", "reddit.com",
 	"linkedin.com", "tiktok.com", "bing.com", "yahoo.com", "dailymotion.com", "vimeo.com",
-	"twitch.tv", "github.com", "gitlab.com", "stackoverflow.com", "medium.com", "wordpress.com",
-	"tumblr.com", "pinterest.com", "quora.com", "dropbox.com", "slack.com", "zoom.us",
-	"spotify.com", "soundcloud.com", "telegram.org", "discord.com", "whatsapp.com", "paypal.com",
-	"stripe.com", "ebay.com", "aliexpress.com", "alibaba.com", "taobao.com", "jd.com",
-	"baidu.com", "qq.com", "weibo.com", "zhihu.com", "bilibili.com", "tesla.com",
-	"nvidia.com", "amd.com", "intel.com", "oracle.com", "ibm.com", "salesforce.com",
-	"adobe.com", "vmware.com", "dell.com", "hp.com", "lenovo.com", "samsung.com",
-	"sony.com", "nintendo.com", "steamcommunity.com", "epicgames.com", "roblox.com", "booking.com",
-	"airbnb.com", "tripadvisor.com", "expedia.com", "cnn.com", "bbc.co.uk", "nytimes.com",
-	"theguardian.com", "reuters.com", "bloomberg.com", "forbes.com", "cloudflare.com", "akamai.com",
-	"fastly.com", "digicert.com", "letsencrypt.org", "mozilla.org", "debian.org", "ubuntu.com",
-	"kernel.org", "golang.org", "python.org", "nodejs.org", "rust-lang.org", "docker.com",
+	"twitch.tv", "snapchat.com", "whatsapp.com", "telegram.org", "discord.com", "pinterest.com",
+	"quora.com", "tumblr.com", "medium.com", "wordpress.com", "dropbox.com", "slack.com",
+	"zoom.us", "spotify.com", "soundcloud.com", "github.com", "gitlab.com", "stackoverflow.com",
+	// 中国大厂与门户
+	"baidu.com", "qq.com", "weibo.com", "zhihu.com", "bilibili.com", "taobao.com",
+	"tmall.com", "jd.com", "alipay.com", "alibaba.com", "aliexpress.com", "aliyun.com",
+	"163.com", "126.com", "netease.com", "sina.com.cn", "sina.com", "sohu.com",
+	"ifeng.com", "douban.com", "csdn.net", "cnblogs.com", "toutiao.com", "bytedance.com",
+	"douyin.com", "kuaishou.com", "xiaohongshu.com", "meituan.com", "dianping.com", "ctrip.com",
+	"pinduoduo.com", "wechat.com", "tencent.com", "iqiyi.com", "youku.com", "huawei.com",
+	"xiaomi.com", "oppo.com", "vivo.com", "oneplus.com", "honor.com", "lenovo.com",
+	// 日韩
+	"yahoo.co.jp", "rakuten.co.jp", "naver.com", "daum.net", "kakao.com", "nate.com",
+	"line.me", "asahi.com", "yomiuri.co.jp", "nikkei.com", "nhk.or.jp", "mainichi.jp",
+	"mercari.com", "cookpad.com", "cybozu.com", "samsung.com", "lg.com", "hyundai.com",
+	// 欧洲媒体与品牌
+	"bbc.co.uk", "bbc.com", "theguardian.com", "telegraph.co.uk", "ft.com", "economist.com",
+	"spiegel.de", "zeit.de", "faz.net", "welt.de", "heise.de", "sueddeutsche.de",
+	"lemonde.fr", "lefigaro.fr", "liberation.fr", "elpais.com", "elmundo.es", "corriere.it",
+	"repubblica.it", "ansa.it", "dw.com", "france24.com", "euronews.com", "nzz.ch",
+	"srf.ch", "volkskrant.nl", "nos.nl", "telegraaf.nl", "svt.se", "nrk.no",
+	// 美国媒体
+	"cnn.com", "nytimes.com", "washingtonpost.com", "wsj.com", "bloomberg.com", "reuters.com",
+	"forbes.com", "apnews.com", "npr.org", "usatoday.com", "latimes.com", "nbcnews.com",
+	"foxnews.com", "cbsnews.com", "politico.com", "axios.com", "thehill.com", "businessinsider.com",
+	"vox.com", "theatlantic.com", "newsweek.com", "vice.com",
+	// 大厂与工业
+	"oracle.com", "ibm.com", "intel.com", "amd.com", "nvidia.com", "qualcomm.com",
+	"broadcom.com", "cisco.com", "dell.com", "hp.com", "hpe.com", "sony.com",
+	"panasonic.com", "toshiba.com", "philips.com", "siemens.com", "bosch.com", "sap.com",
+	"salesforce.com", "adobe.com", "vmware.com", "autodesk.com", "mathworks.com", "ansys.com",
+	"tesla.com", "spacex.com", "boeing.com", "airbus.com",
+	// 云与 CDN
+	"cloudflare.com", "akamai.com", "fastly.com", "digitalocean.com", "linode.com", "vultr.com",
+	"ovh.com", "hetzner.com", "azure.com",
+	// 支付、银行与加密
+	"paypal.com", "stripe.com", "visa.com", "mastercard.com", "americanexpress.com", "chase.com",
+	"bankofamerica.com", "wellsfargo.com", "citibank.com", "hsbc.com", "barclays.co.uk", "coinbase.com",
+	"binance.com",
+	// 政府、国际组织与名校
+	"whitehouse.gov", "nasa.gov", "state.gov", "noaa.gov", "energy.gov", "nih.gov",
+	"cdc.gov", "fbi.gov", "gov.uk", "europa.eu", "un.org", "who.int",
+	"imf.org", "worldbank.org", "nato.int", "mit.edu", "harvard.edu", "stanford.edu",
+	"berkeley.edu", "ox.ac.uk", "cam.ac.uk", "ethz.ch", "u-tokyo.ac.jp", "kyoto-u.ac.jp",
+	"nus.edu.sg", "tsinghua.edu.cn", "pku.edu.cn", "hku.hk",
+	// 购物与品牌
+	"ebay.com", "walmart.com", "target.com", "bestbuy.com", "costco.com", "homedepot.com",
+	"ikea.com", "zara.com", "uniqlo.com", "hm.com", "nike.com", "adidas.com",
+	"shein.com", "temu.com", "booking.com", "airbnb.com", "tripadvisor.com", "expedia.com",
+	// 流媒体与游戏
+	"hulu.com", "disneyplus.com", "max.com", "primevideo.com", "paramountplus.com", "peacocktv.com",
+	"crunchyroll.com", "nintendo.com", "playstation.com", "xbox.com", "ea.com", "ubisoft.com",
+	"blizzard.com", "riotgames.com", "rockstargames.com", "steamcommunity.com", "epicgames.com", "roblox.com",
+	// 开发者与开源
+	"mozilla.org", "debian.org", "ubuntu.com", "kernel.org", "golang.org", "python.org",
+	"nodejs.org", "rust-lang.org", "docker.com", "kubernetes.io", "postgresql.org", "mysql.com",
+	"redis.io", "elastic.co", "jetbrains.com", "atlassian.com", "digicert.com", "letsencrypt.org",
 }
 
 // naturalStatus 是"看起来自然"的页面状态码；其余状态码只是降推荐度，不否决。
