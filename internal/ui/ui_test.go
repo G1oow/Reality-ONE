@@ -245,10 +245,13 @@ func TestCheckAcceptsSingleDomain(t *testing.T) {
 	if len(h.scanInputs) != 1 || h.scanInputs[0] != "example.test" {
 		t.Fatalf("应把单个域名交给扫描，实际 %v", h.scanInputs)
 	}
-	for _, want := range []string{"== 快速体检 ==", "目标：example.test", "最高推荐：example.test"} {
+	for _, want := range []string{"== 快速体检 ==", "目标：example.test", "检测结果:", "| example.test", "回车返回菜单"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("输出应出现 %q，实际：\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "== 候选池") {
+		t.Fatalf("快速体检结束不应进入候选池：\n%s", text)
 	}
 }
 
@@ -290,7 +293,7 @@ func TestCheckRejectsEmptyInput(t *testing.T) {
 	}
 }
 
-func TestOneTestShowsTopPickWithStars(t *testing.T) {
+func TestOneTestShowsRealityCheckerReport(t *testing.T) {
 	h := newHarness(t, config.Default(), "1\n\n\n\nq\n", nil)
 	text := h.run(t)
 
@@ -301,16 +304,40 @@ func TestOneTestShowsTopPickWithStars(t *testing.T) {
 		"== 一键测试 ==",
 		"识别出口 IP / ASN / 地区",
 		"出口画像：",
-		"最高推荐：best.test",
-		"★★★★★",
+		"批量检测报告",
+		"适合的域名:",
+		"| 最终域名",
+		"best.test",
+		"worse.test",
+		"*****",
 		"不再回退地区",
+		"回车返回菜单",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("一键测试输出应出现 %q，实际：\n%s", want, text)
 		}
 	}
+	if strings.Contains(text, "== 候选池") {
+		t.Fatalf("一键测试结束不应进入候选池：\n%s", text)
+	}
 	if h.savedSnap == nil || h.savedSnap.Kind != onetest.Kind {
 		t.Fatalf("一键测试结果应保存快照，实际 %+v", h.savedSnap)
+	}
+}
+
+// 检测报告展示完只按一次回车就回到菜单，不经过候选池。
+func TestFinishEnterReturnsToMenu(t *testing.T) {
+	h := newHarness(t, config.Default(), "1\n\n\nq\n", nil)
+	text := h.run(t)
+
+	if got := strings.Count(text, "选择 [1-5/q]"); got != 2 {
+		t.Fatalf("开始菜单 + 报告后菜单应各画一次，实际 %d 次：\n%s", got, text)
+	}
+	if !strings.Contains(text, "回车返回菜单") {
+		t.Fatalf("报告末尾应提示回车返回菜单：\n%s", text)
+	}
+	if strings.Contains(text, "== 候选池") || strings.Contains(text, "回车查看候选池") {
+		t.Fatalf("不应再出现候选池跳转：\n%s", text)
 	}
 }
 
@@ -336,8 +363,11 @@ func TestOneTestWithoutPassingCandidate(t *testing.T) {
 	}
 
 	text := h.run(t)
-	if !strings.Contains(text, "最高推荐：未找到通过硬门槛的域名") {
-		t.Fatalf("没有通过候选时应明确说明，实际：\n%s", text)
+	if !strings.Contains(text, "批量检测报告") || !strings.Contains(text, "适合性率: 0.0%") {
+		t.Fatalf("没有通过候选时应输出报告统计，实际：\n%s", text)
+	}
+	if !strings.Contains(text, "不适合的域名 (1个):") {
+		t.Fatalf("没有通过候选时应输出失败摘要，实际：\n%s", text)
 	}
 	if !strings.Contains(text, "没有产出候选") {
 		t.Fatalf("应输出阶段说明，实际：\n%s", text)

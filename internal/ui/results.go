@@ -22,6 +22,7 @@ var poolHeaders = []string{"序号", "判定", "域名", "IP", "握手时间", "
 
 // showPool 分页浏览候选池，并在这里分派详情、筛选与导出。
 func (a *App) showPool() error {
+	a.screen.Clear()
 	if a.report == nil || len(a.report.Verdicts) == 0 {
 		a.warn("候选池为空：先跑一次快速体检或一键测试。")
 		return nil
@@ -30,6 +31,7 @@ func (a *App) showPool() error {
 	page := 1
 
 	for {
+		a.screen.Clear()
 		matched := a.filteredVerdicts(filter)
 		pages := (len(matched) + pageSize - 1) / pageSize
 		if pages == 0 {
@@ -119,7 +121,7 @@ func (a *App) viewOptions() view.Options {
 }
 
 func (a *App) printPoolHead(filter view.Filter, matched int) {
-	fmt.Fprintf(a.out, "\n== 候选池 · %s · %s ==\n", shortTime(a.report.Started), summaryLine(a.report))
+	fmt.Fprintf(a.out, "\n%s\n", a.title(fmt.Sprintf("== 候选池 · %s · %s ==", shortTime(a.report.Started), summaryLine(a.report))))
 	if a.report.Kind == onetest.Kind {
 		fmt.Fprintf(a.out, " %s\n", topPickLine(a.report))
 	}
@@ -180,6 +182,7 @@ func poolRowsAt(vs []model.Verdict, page int, opt view.Options, now time.Time) [
 
 // showDetail 打印一条候选的完整判定过程。
 func (a *App) showDetail(v model.Verdict) error {
+	a.screen.Clear()
 	c := v.Candidate
 	m := view.Measure(v, a.viewOptions(), time.Now())
 
@@ -243,6 +246,7 @@ func (a *App) showDetail(v model.Verdict) error {
 
 // export 问路径前缀与格式，把当前报告写盘。
 func (a *App) export() error {
+	a.screen.Clear()
 	base := fmt.Sprintf("./reality-one-%s", a.report.Started.Format("20060102-1504"))
 	path, err := a.line(fmt.Sprintf(" 路径前缀 [%s]: ", base))
 	if err != nil {

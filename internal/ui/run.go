@@ -21,10 +21,12 @@ const progressBucketPct = 5
 
 // runCheck 做单域名体检：只接受一个域名，直接判定它能不能当伪装域名。
 func (a *App) runCheck() error {
-	fmt.Fprint(a.out, "\n== 快速体检 ==\n 输入一个域名（只接受单个域名；多个域名请用一键测试或 scan 子命令）\n")
-	fmt.Fprintf(a.out, " 当前参数：%s（要改参数请回菜单选 5）\n", a.paramsLine())
+	a.screen.Clear()
+	fmt.Fprint(a.out, a.headingLine("快速体检"))
+	fmt.Fprint(a.out, " 输入一个域名，检查它能否作为 Reality 伪装域名。\n")
+	fmt.Fprintf(a.out, " %s\n\n", a.dim(a.paramsLine()))
 
-	text, err := a.line("域名> ")
+	text, err := a.line(" 域名> ")
 	if err != nil {
 		return err
 	}
@@ -70,11 +72,11 @@ func (a *App) runCheck() error {
 
 // runOneTest 是一键测试：识别出口画像 → 生成候选池 → 批量扫描 → 给出最高推荐。
 func (a *App) runOneTest() error {
-	fmt.Fprint(a.out, "\n== 一键测试 ==\n")
-	fmt.Fprint(a.out, " 自动识别本机出口 IP / ASN / 地区，按出口 ASN 生成候选池批量扫描；\n")
-	fmt.Fprint(a.out, " ASN 池里没有通过硬门槛的域名时，回退到同地区前缀。\n")
-	fmt.Fprintf(a.out, " 当前参数：%s（候选池按上限 %d 规划）\n", a.paramsLine(), a.cfg.Limit)
-	fmt.Fprint(a.out, " 注意：会对同网段的 IP 发起真实 TLS 连接，只对你自己的机器使用。\n")
+	a.screen.Clear()
+	fmt.Fprint(a.out, a.headingLine("一键测试"))
+	fmt.Fprint(a.out, " 自动识别出口 IP / ASN / 地区，扫描后只显示通过硬门槛的域名。\n")
+	fmt.Fprintf(a.out, " %s\n", a.dim(a.paramsLine()))
+	fmt.Fprint(a.out, a.dim(" 仅扫描你有权限的网络。\n\n"))
 
 	ok, err := a.confirm(" 开始？", true)
 	if err != nil {
@@ -156,8 +158,9 @@ func (a *App) progressEmitter() func(scan.Event) {
 	}
 }
 
-// finish 保存快照、打印摘要与最高推荐，然后询问是否进候选池。
+// finish 保存快照并打印 RealityChecker 同形的检测报告；回车直接回菜单，不再进候选池。
 func (a *App) finish(report *model.Report, runErr error) error {
+	a.screen.Clear()
 	if report != nil {
 		a.report = report
 		if saveErr := a.saveSnap(report); saveErr != nil {
@@ -176,16 +179,17 @@ func (a *App) finish(report *model.Report, runErr error) error {
 		return nil
 	}
 
-	fmt.Fprintf(a.out, "\n %s\n", summaryLine(report))
-	fmt.Fprintf(a.out, " %s\n", topPickLine(report))
-	ans, err := a.line(" 回车查看候选池（q 回菜单）: ")
-	if err != nil {
-		return err
+	fmt.Fprintln(a.out)
+	color := a.screen != nil && a.screen.interactive
+	opt := view.Options{Signals: !report.Params.NoSignal, Color: color}
+	if report.Kind == "check" {
+		view.RenderCheckResult(a.out, report, opt, time.Now())
+	} else {
+		view.RenderBatchReport(a.out, report, opt, time.Now())
 	}
-	if strings.ToLower(strings.TrimSpace(ans)) == "q" {
-		return nil
-	}
-	return a.showPool()
+
+	_, err := a.line("\n 回车返回菜单: ")
+	return err
 }
 
 // summaryLine 是一行统计摘要，候选池头部复用同一口径。
