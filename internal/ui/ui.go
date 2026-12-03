@@ -20,7 +20,7 @@ import (
 )
 
 // Version 是面板版本号。
-const Version = "0.4.1"
+const Version = "0.4.2"
 
 // scanFn 与 scan.Run 同签名，抽成字段便于离线测试注入。
 type scanFn func(ctx context.Context, input string, opt scan.Options, emit func(scan.Event)) (*model.Report, error)

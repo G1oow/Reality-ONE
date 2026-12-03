@@ -203,46 +203,21 @@ func printTable(w io.Writer, r *model.Report) {
 		})
 	}
 
-	widths := make([]int, len(headers))
-	for i, h := range headers {
-		widths[i] = runeLen(h)
+	// 表格口径与面板一致：同一套边框、对齐与显示宽度计算。
+	aligns := []view.Align{
+		view.AlignCenter, // 判定
+		view.AlignLeft,   // 域名
+		view.AlignLeft,   // IP
+		view.AlignCenter, // 握手时间
+		view.AlignCenter, // 证书时间
+		view.AlignCenter, // CDN
+		view.AlignCenter, // 热门
+		view.AlignCenter, // 推荐
+		view.AlignCenter, // 页面状态
+		view.AlignLeft,   // 失败门槛
 	}
-	for _, row := range rows {
-		for i, cell := range row {
-			if n := runeLen(cell); n > widths[i] {
-				widths[i] = n
-			}
-		}
-	}
-	writeRow := func(cells []string) {
-		for i, cell := range cells {
-			fmt.Fprint(w, cell)
-			if i < len(cells)-1 {
-				fmt.Fprint(w, strings.Repeat(" ", widths[i]-runeLen(cell)+2))
-			}
-		}
-		fmt.Fprintln(w)
-	}
-	writeRow(headers)
-	fmt.Fprintln(w, strings.Repeat("-", totalWidth(widths)))
-	for _, row := range rows {
-		writeRow(row)
-	}
+	view.RenderTable(w, headers, aligns, rows)
 }
-
-func totalWidth(widths []int) int {
-	sum := 0
-	for i, n := range widths {
-		sum += n
-		if i < len(widths)-1 {
-			sum += 2
-		}
-	}
-	return sum
-}
-
-// runeLen 按字符数计宽，够中文表格用；不做 East Asian Width 精确对齐。
-func runeLen(s string) int { return len([]rune(s)) }
 
 func optional(v int) *int {
 	if v == 0 {
