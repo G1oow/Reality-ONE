@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/G1oow/Reality-ONE/main/install.sh |
 
 ```text
 ============================================================
- Reality-ONE 0.1.0 · Reality 伪装域名查询面板
+ Reality-ONE 0.2.0 · Reality 伪装域名查询面板
 ============================================================
  1) 快速体检    输入域名，直接判定能不能当伪装域名
  2) 网段扫描    输入 CIDR / IP，扫出默认证书里的候选并逐个回连校验
