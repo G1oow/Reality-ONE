@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -208,6 +209,53 @@ func (c *Client) Install(ctx context.Context, rel Release, dest string) (string,
 		return "", fmt.Errorf("覆盖 %s 失败（可能没有写权限，请用 sudo 运行或手动执行 install.sh）: %w", dest, err)
 	}
 	return dest, nil
+}
+
+// Cleanup 删除 dest 同目录里由自更新留下的旧版残余文件，返回删除数量。
+//
+// 只匹配本程序生成的名字：中断下载留下的 .<base>.new-*，以及旧版备份
+// .<base>.old-* / <base>.old。目录里的其他文件一律不动。
+func Cleanup(dest string) (int, error) {
+	if dest == "" {
+		return 0, nil
+	}
+	dir := filepath.Dir(dest)
+	base := filepath.Base(dest)
+	patterns := []string{
+		filepath.Join(dir, "."+base+".new-*"),
+		filepath.Join(dir, "."+base+".old-*"),
+		filepath.Join(dir, base+".old"),
+	}
+
+	removed := 0
+	var errs []error
+	for _, pattern := range patterns {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("匹配 %s 失败: %w", pattern, err))
+			continue
+		}
+		for _, path := range matches {
+			info, statErr := os.Lstat(path)
+			if statErr != nil {
+				if !os.IsNotExist(statErr) {
+					errs = append(errs, fmt.Errorf("检查 %s 失败: %w", path, statErr))
+				}
+				continue
+			}
+			if info.IsDir() {
+				continue
+			}
+			if err := os.Remove(path); err != nil {
+				if !os.IsNotExist(err) {
+					errs = append(errs, fmt.Errorf("删除 %s 失败: %w", path, err))
+				}
+				continue
+			}
+			removed++
+		}
+	}
+	return removed, errors.Join(errs...)
 }
 
 // CompareVersion 比较两个版本号，返回 -1（cur 更旧）、0（相同）、1（cur 更新）。

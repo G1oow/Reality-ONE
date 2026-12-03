@@ -165,6 +165,71 @@ func TestInstallWritesVerifiedBinary(t *testing.T) {
 	}
 }
 
+func TestCleanupRemovesOnlyUpdateLeftovers(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "reality-one")
+	keep := []string{"reality-one", "other.txt", "reality-one-linux-amd64"}
+	stale := []string{
+		".reality-one.new-123456",
+		".reality-one.old-123456",
+		"reality-one.old",
+	}
+	for _, name := range append(append([]string{}, keep...), stale...) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o644); err != nil {
+			t.Fatalf("准备 %s 失败: %v", name, err)
+		}
+	}
+
+	removed, err := Cleanup(dest)
+	if err != nil {
+		t.Fatalf("Cleanup 不应报错: %v", err)
+	}
+	if removed != len(stale) {
+		t.Fatalf("应删除 %d 个残留文件，实际 %d", len(stale), removed)
+	}
+	for _, name := range stale {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("残留文件 %s 应被删除", name)
+		}
+	}
+	for _, name := range keep {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("无关文件 %s 不应被删除: %v", name, err)
+		}
+	}
+}
+
+func TestCleanupIgnoresDirectoriesAndMissingDir(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "reality-one")
+	staleDir := filepath.Join(dir, ".reality-one.new-dir")
+	if err := os.Mkdir(staleDir, 0o755); err != nil {
+		t.Fatalf("准备目录失败: %v", err)
+	}
+	removed, err := Cleanup(dest)
+	if err != nil {
+		t.Fatalf("Cleanup 不应报错: %v", err)
+	}
+	if removed != 0 {
+		t.Fatalf("目录不应被当作残留文件删除，实际删除 %d 个", removed)
+	}
+	if _, err := os.Stat(staleDir); err != nil {
+		t.Fatalf("目录应保留: %v", err)
+	}
+
+	removed, err = Cleanup(filepath.Join(dir, "missing", "reality-one"))
+	if err != nil || removed != 0 {
+		t.Fatalf("目录不存在时应安静返回，实际 removed=%d err=%v", removed, err)
+	}
+}
+
+func TestCleanupEmptyDest(t *testing.T) {
+	removed, err := Cleanup("")
+	if err != nil || removed != 0 {
+		t.Fatalf("空 dest 应安静返回，实际 removed=%d err=%v", removed, err)
+	}
+}
+
 func TestInstallRejectsChecksumMismatch(t *testing.T) {
 	c, done := fakeRelease(t, "v0.3.0", "new-binary", sha256Of("something-else")+"  reality-one-linux-amd64\n")
 	defer done()

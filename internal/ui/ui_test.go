@@ -32,6 +32,13 @@ type harness struct {
 	onetestRuns int
 	savedSnap   *model.Report
 	savedCfg    *config.Config
+	restartDest string
+	restarts    int
+	cleanupDest string
+	cleanups    int
+	cleanupN    int
+	cleanupErr  error
+	restartErr  error
 }
 
 // newHarness 构造一个面板测试环境；report 非 nil 时直接预置成当前结果（相当于刚跑完一次）。
@@ -81,6 +88,16 @@ func newHarness(t *testing.T, cfg config.Config, input string, report *model.Rep
 	}
 	a.installUpdateFn = func(context.Context, update.Release) (string, error) {
 		return "/usr/local/bin/reality-one", nil
+	}
+	a.cleanupUpdateFn = func(dest string) (int, error) {
+		h.cleanups++
+		h.cleanupDest = dest
+		return h.cleanupN, h.cleanupErr
+	}
+	a.restartFn = func(dest string) error {
+		h.restarts++
+		h.restartDest = dest
+		return h.restartErr
 	}
 	a.execPath = func() (string, error) { return "/usr/local/bin/reality-one", nil }
 
@@ -386,18 +403,74 @@ func TestOneTestCancelledBeforeStart(t *testing.T) {
 	}
 }
 
-func TestUpdateInstallsNewVersion(t *testing.T) {
+func TestUpdateInstallsNewVersionAndRestarts(t *testing.T) {
 	h := newHarness(t, config.Default(), "4\ny\n\nq\n", nil)
-	// 桩返回 v9.9.9，高于当前版本，走「发现新版本 → 安装成功」路径。
+	// 桩返回 v9.9.9，高于当前版本，走「发现新版本 → 安装成功 → 自动重启」路径。
 	text := h.run(t)
 
 	for _, want := range []string{
 		"== 更新 ==", "当前版本 " + Version,
-		"发现新版本 v9.9.9", "已更新到 v9.9.9", "重启面板后生效",
+		"发现新版本 v9.9.9", "已更新到 v9.9.9", "正在启动新版面板",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("更新页应出现 %q，实际：\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "重启面板后生效") {
+		t.Fatalf("更新成功后不应再要求手动重启：\n%s", text)
+	}
+	if h.cleanups != 1 || h.cleanupDest != "/usr/local/bin/reality-one" {
+		t.Fatalf("应清理安装目录残留（1 次），实际 %d 次 / %q", h.cleanups, h.cleanupDest)
+	}
+	if h.restarts != 1 || h.restartDest != "/usr/local/bin/reality-one" {
+		t.Fatalf("应自动启动新二进制（1 次），实际 %d 次 / %q", h.restarts, h.restartDest)
+	}
+	if got := strings.Count(text, "选择 [1-5/q]"); got != 1 {
+		t.Fatalf("自动重启成功后不应再回菜单，菜单提示出现 %d 次：\n%s", got, text)
+	}
+}
+
+func TestUpdateCleansStaleFilesBeforeRestart(t *testing.T) {
+	h := newHarness(t, config.Default(), "4\ny\n\nq\n", nil)
+	h.cleanupN = 3
+	text := h.run(t)
+
+	if !strings.Contains(text, "已清理旧版残留 3 个文件") {
+		t.Fatalf("应报告清理数量，实际：\n%s", text)
+	}
+	updateAt := strings.Index(text, "已更新到 v9.9.9")
+	cleanAt := strings.Index(text, "已清理旧版残留")
+	restartAt := strings.Index(text, "正在启动新版面板")
+	if updateAt < 0 || cleanAt < updateAt || restartAt < cleanAt {
+		t.Fatalf("清理应发生在更新成功之后、重启之前：\n%s", text)
+	}
+}
+
+func TestUpdateCleanupFailureDoesNotBlockRestart(t *testing.T) {
+	h := newHarness(t, config.Default(), "4\ny\n\nq\n", nil)
+	h.cleanupErr = errors.New("permission denied")
+	text := h.run(t)
+
+	if !strings.Contains(text, "旧版残留清理失败") {
+		t.Fatalf("清理失败应给出提示，实际：\n%s", text)
+	}
+	if h.restarts != 1 {
+		t.Fatalf("清理失败不应阻止自动重启，实际 %d 次", h.restarts)
+	}
+}
+
+func TestUpdateRestartFailureReturnsToMenu(t *testing.T) {
+	h := newHarness(t, config.Default(), "4\ny\n\nq\n", nil)
+	h.restartErr = errors.New("exec denied")
+	text := h.run(t)
+
+	for _, want := range []string{"自动启动失败", "请手动运行 /usr/local/bin/reality-one", "回车返回菜单"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("重启失败时应出现 %q，实际：\n%s", want, text)
+		}
+	}
+	if got := strings.Count(text, "选择 [1-5/q]"); got != 2 {
+		t.Fatalf("重启失败应回到菜单，菜单提示出现 %d 次：\n%s", got, text)
 	}
 }
 

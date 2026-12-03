@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -79,9 +80,26 @@ func (a *App) showUpdate() error {
 		return lineErr
 	}
 	fmt.Fprintf(a.out, " 已更新到 %s：%s\n", latest, dest)
-	fmt.Fprint(a.out, " 重启面板后生效。\n")
-	_, lineErr := a.line("\n回车返回菜单: ")
-	return lineErr
+	if removed, cleanupErr := a.cleanupUpdateFn(dest); cleanupErr != nil {
+		a.warn("旧版残留清理失败：%v", cleanupErr)
+	} else if removed > 0 {
+		fmt.Fprintf(a.out, " 已清理旧版残留 %d 个文件。\n", removed)
+	}
+	fmt.Fprint(a.out, " 正在启动新版面板 ...\n")
+
+	// syscall.Exec 不会执行 defer，先恢复终端再替换进程镜像。
+	a.screen.Leave()
+	if restartErr := a.restartFn(dest); restartErr != nil {
+		a.screen.Enter()
+		a.screen.Clear()
+		fmt.Fprint(a.out, a.headingLine("更新"))
+		fmt.Fprintf(a.out, " 已更新到 %s：%s\n", latest, dest)
+		a.warn("自动启动失败：%v", restartErr)
+		fmt.Fprintf(a.out, " 请手动运行 %s。\n", dest)
+		_, lineErr := a.line("\n回车返回菜单: ")
+		return lineErr
+	}
+	return io.EOF
 }
 
 // printUpdateFallback 在失败时给出可复制的手动命令。

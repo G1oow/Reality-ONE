@@ -22,6 +22,6 @@
 
 - 只支持 Linux：release 只发 `linux/amd64` 与 `linux/arm64`，其他平台明确报错并提示从源码构建。
 - 二进制装在不可写目录（如 `/usr/local/bin` 且非 root）时无法自更新，错误信息直接引导用 `sudo` 运行或改用 `install.sh`。
-- 更新后需要重启面板才生效——运行中的进程不会替换自己已加载的镜像。
+- 更新后需要重启面板才生效——运行中的进程不会替换自己已加载的镜像。（后续由 ADR 0012 改为 `syscall.Exec` 原地重启。）
 - 与 `install.sh` 共享同一条信任链（GitHub Releases + sha256），没有引入新的信任来源。
 - 测试全部离线：用 `httptest` 伪造 GitHub API 与资产，覆盖版本比较、限流、校验成功 / 失败、非 Linux 拒绝与临时文件清理。
