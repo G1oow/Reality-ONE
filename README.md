@@ -14,18 +14,22 @@
 curl -fsSL https://raw.githubusercontent.com/G1oow/Reality-ONE/main/install.sh | bash
 ```
 
-脚本从 GitHub Releases 取对应架构的二进制，按 `checksums.txt` 校验 sha256，装到 `/usr/local/bin`（不可写时回落到 `~/.local/bin`），最后用 `reality-one version` 自检。装完还会在同一目录创建一个 `RO` 快捷命令（指向同一二进制的符号链接）：
+脚本从 GitHub Releases 取对应架构的二进制，按 `checksums.txt` 校验 sha256，装到 `/usr/local/bin`（不可写时回落到 `~/.local/bin`），最后用 `reality-one version` 自检。装完还会在同一目录创建 `RO` 快捷命令（指向同一二进制的符号链接），**大小写都能用**：
 
 ```bash
 RO                    # 进面板
-RO check example.com  # 直接跑脚本场景，参数原样透传
+ro                    # 一样，小写也认
+Ro check example.com  # 直接跑脚本场景，参数原样透传
+rO --version          # 四种写法等价
 ```
+
+Linux 文件名区分大小写，所以脚本会逐个创建 `RO` / `ro` / `Ro` / `rO` 四个链接；如果目标位置已有同名的普通文件（不是符号链接），那个名字会被跳过并提示，不会被覆盖。
 
 装完敲 `reality-one` 就是主菜单。它是行式的：打印编号、读一行输入，不占全屏、不依赖方向键：
 
 ```text
 ============================================================
- Reality-ONE 0.4.0 · Reality 伪装域名查询面板
+ Reality-ONE 0.4.1 · Reality 伪装域名查询面板
 ============================================================
  1) 快速体检    输入一个域名，直接判定能不能当伪装域名
  2) 一键测试    识别出口 IP / ASN / 地区 → 生成候选池 → 批量扫描 → 给出最佳域名
@@ -160,7 +164,7 @@ RO check example.com  # 直接跑脚本场景，参数原样透传
 | `-p, --prefix <目录>` | 安装目录，默认 `/usr/local/bin` |
 | `--repo <owner/repo>` | 覆盖仓库地址（fork 场景） |
 | `--no-verify` | 跳过 sha256 校验 |
-| `--no-alias` | 不创建 `RO` 快捷命令 |
+| `--no-alias` | 不创建 `RO` / `ro` 快捷命令 |
 
 ```bash
 # 指定版本与安装目录
@@ -246,7 +250,7 @@ printf '1\nexample.com\n\nq\n' | reality-one
 > [!NOTE]
 > 面板里**不再提供网段扫描**（`2) 一键测试` 取代了它）。批量 / CIDR / IP 目标仍然走 `reality-one scan`，行为与参数没变。
 
-装好之后 `reality-one` 与 `RO` 是同一个程序的两个入口，参数完全等价：`RO` 只是更短，适合高频敲。`RO` 是符号链接，删掉它不影响 `reality-one`。
+装好之后 `reality-one` 与 `RO` 是同一个程序的两个入口，参数完全等价：`RO` 只是更短，适合高频敲。`RO` 是符号链接，删掉它不影响 `reality-one`。大小写四种写法（`RO` / `ro` / `Ro` / `rO`）都指向同一个二进制。
 
 ## 边界与上限
 

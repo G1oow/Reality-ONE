@@ -8,7 +8,7 @@ set -eu
 
 REPO=${REALITY_ONE_REPO:-G1oow/Reality-ONE}
 BIN=reality-one
-ALIAS=RO
+ALIASES="RO ro Ro rO"
 PREFIX=
 TAG=
 VERIFY=1
@@ -31,12 +31,12 @@ Reality-ONE 一键部署
   -p, --prefix <目录>  安装目录（默认 /usr/local/bin，不可写时回落到 ~/.local/bin）
       --repo <o/r>     覆盖仓库（默认 G1oow/Reality-ONE，fork 场景用）
       --no-verify      跳过 sha256 校验
-      --no-alias       不创建 RO 快捷命令
+      --no-alias       不创建 RO / ro 快捷命令
   -h, --help           显示本帮助
 
-装完会额外创建一个 RO 快捷命令（指向同一二进制）：
-  RO                   进面板
-  RO check example.com 直接跑脚本场景
+装完会额外创建 RO 快捷命令（指向同一二进制），大小写都能用：
+  RO / ro / Ro / rO    进面板
+  ro check example.com 直接跑脚本场景
 EOF
 }
 
@@ -176,27 +176,40 @@ fi
 installed=$("$dest" version 2>/dev/null) || die "已复制到 $dest，但执行失败；确认该目录所在分区没有 noexec"
 info "已安装 $installed -> $dest"
 
-# RO 快捷命令：指向同一二进制的符号链接，参数原样透传。
+# 快捷命令：指向同一二进制的符号链接，参数原样透传。
 # 用相对目标（同目录）而不是绝对路径，--prefix 搬家后仍然有效。
+#
+# Linux 文件名区分大小写，所以大小写组合要逐个建：只建 RO 的话敲 ro 会 command not found。
 if [ "$ALIAS_ON" = 1 ]; then
-	alias_dest="$PREFIX/$ALIAS"
 	link_cmd=
 	if [ "$as_root" = 1 ]; then link_cmd=sudo; fi
-	if [ -e "$alias_dest" ] && [ ! -L "$alias_dest" ]; then
-		info "跳过 $ALIAS：$alias_dest 已存在且不是符号链接，未覆盖"
-	elif ln -sf "$BIN" "$alias_dest" 2>/dev/null || $link_cmd ln -sf "$BIN" "$alias_dest"; then
-		info "快捷命令：$ALIAS -> $BIN"
-	else
-		info "提示：创建 $ALIAS 快捷命令失败（不影响 $BIN 使用）"
-	fi
+	linked=
+	skipped=
+	failed=
+	for name in $ALIASES; do
+		alias_dest="$PREFIX/$name"
+		if [ -e "$alias_dest" ] && [ ! -L "$alias_dest" ]; then
+			skipped="$skipped $name"
+			continue
+		fi
+		if ln -sf "$BIN" "$alias_dest" 2>/dev/null || $link_cmd ln -sf "$BIN" "$alias_dest"; then
+			linked="$linked $name"
+		else
+			failed="$failed $name"
+		fi
+	done
+	# set -e 下不能用「[ -n ... ] && info」：条件为假会让整条命令返回非零并退出脚本。
+	if [ -n "$linked" ]; then info "快捷命令：$linked -> $BIN（大小写均可）"; fi
+	if [ -n "$skipped" ]; then info "跳过$skipped：同名文件已存在且不是符号链接，未覆盖"; fi
+	if [ -n "$failed" ]; then info "提示：创建$failed 快捷命令失败（不影响 $BIN 使用）"; fi
 fi
 
 case ":$PATH:" in
 *":$PREFIX:"*)
-	info "面板：$BIN（或 $ALIAS）；脚本场景：$ALIAS check example.com"
+	info "面板：$BIN（或 RO / ro）；脚本场景：ro check example.com"
 	;;
 *)
-	info "面板：$BIN（或 $ALIAS）；脚本场景：$ALIAS check example.com"
-	info "提示：$PREFIX 不在 PATH 里，先把它加进 shell 配置，之后才能直接敲 $BIN / $ALIAS"
+	info "面板：$BIN（或 RO / ro）；脚本场景：ro check example.com"
+	info "提示：$PREFIX 不在 PATH 里，先把它加进 shell 配置，之后才能直接敲 $BIN / RO / ro"
 	;;
 esac
