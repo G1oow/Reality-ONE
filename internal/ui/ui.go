@@ -18,7 +18,7 @@ import (
 )
 
 // Version 是面板版本号。
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // runMode 决定运行表单的标题与输入提示。
 type runMode int
