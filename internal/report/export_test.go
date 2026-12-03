@@ -21,7 +21,8 @@ func sampleReport(noSignal bool) *model.Report {
 				Latency: 120 * time.Millisecond,
 				Cert: &model.Cert{
 					CN: "example.test", Issuer: "CN=Test CA",
-					NotBefore: now.Add(-24 * time.Hour), NotAfter: now.Add(90 * 24 * time.Hour),
+					// 多留一小时余量：剩余天数按 floor 截断，避免构造与导出之间的毫秒差把 90 天算成 89 天。
+					NotBefore: now.Add(-24 * time.Hour), NotAfter: now.Add(90*24*time.Hour + time.Hour),
 					SHA256: "deadbeef", Trusted: true, CoversSNI: true,
 				},
 			},
