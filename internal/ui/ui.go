@@ -20,7 +20,7 @@ import (
 )
 
 // Version 是面板版本号。
-const Version = "0.5.0"
+const Version = "0.6.0"
 
 // scanFn 与 scan.Run 同签名，抽成字段便于离线测试注入。
 type scanFn func(ctx context.Context, input string, opt scan.Options, emit func(scan.Event)) (*model.Report, error)
@@ -50,6 +50,8 @@ type App struct {
 
 	checkUpdateFn   func(context.Context) (update.Release, error)
 	installUpdateFn func(context.Context, update.Release) (string, error)
+	cleanupUpdateFn func(string) (int, error)
+	restartFn       func(string) error
 	execPath        func() (string, error)
 }
 
@@ -73,6 +75,8 @@ func New(cfg config.Config, in io.Reader, out, errOut io.Writer) *App {
 		dropSnap:        store.Remove,
 		checkUpdateFn:   upd.Latest,
 		installUpdateFn: func(ctx context.Context, rel update.Release) (string, error) { return installRelease(ctx, upd, rel) },
+		cleanupUpdateFn: update.Cleanup,
+		restartFn:       restartProcess,
 		execPath:        update.Executable,
 	}
 }
