@@ -6,15 +6,14 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/G1oow/Reality-ONE/internal/judge"
 	"github.com/G1oow/Reality-ONE/internal/model"
 	"github.com/G1oow/Reality-ONE/internal/probe"
 	"github.com/G1oow/Reality-ONE/internal/scan"
+	"github.com/G1oow/Reality-ONE/internal/view"
 )
 
 // progressBucketPct 是进度输出的节流粒度：每 5% 打一行，避免并发事件刷屏。
@@ -204,19 +203,8 @@ func topPickLine(r *model.Report) string {
 		return "最高推荐：未找到通过硬门槛的域名"
 	}
 	c := best.Candidate
-	latency := "-"
-	if c.SameSite != nil && c.SameSite.OK {
-		latency = strconv.FormatInt(c.SameSite.Latency.Milliseconds(), 10) + "ms"
-	}
-	return fmt.Sprintf("最高推荐：%s（推荐度 %s · %s · 分数 %d · 延迟 %s · %s）",
-		c.Domain, best.Grade, starText(best.Grade), best.Score, latency, c.IP)
-}
-
-// starText 把推荐度渲染成星条，星数口径见 judge.Stars。
-func starText(grade string) string {
-	n := judge.Stars(grade)
-	if n == 0 {
-		return "-"
-	}
-	return strings.Repeat("★", n) + strings.Repeat("☆", 5-n)
+	m := view.Measure(best, view.Options{Signals: !r.Params.NoSignal}, time.Now())
+	return fmt.Sprintf("最高推荐：%s（%s · 分数 %d · 握手 %s · 证书 %s · CDN %s · 热门 %s · 页面 %s · %s）",
+		c.Domain, view.StarBar(best.Grade), best.Score,
+		m.HandshakeText(), m.CertText(), m.CDNText(), m.HotText(), m.PageText(), c.IP)
 }

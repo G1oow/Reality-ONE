@@ -10,28 +10,45 @@ import (
 	"github.com/G1oow/Reality-ONE/internal/model"
 	"github.com/G1oow/Reality-ONE/internal/onetest"
 	"github.com/G1oow/Reality-ONE/internal/report"
+	"github.com/G1oow/Reality-ONE/internal/view"
 )
 
 // pageSize 是候选池每页的条数。
 const pageSize = 20
 
-var poolHeaders = []string{"序号", "推荐度", "判定", "域名", "IP", "ALPN", "延迟", "失败门槛"}
+// poolHeaders 是结果表的列：判定与失败原因之外，其余六列与 RealityChecker 的输出对齐，
+// 取值口径统一由 internal/view 提供。
+var poolHeaders = []string{"序号", "判定", "域名", "IP", "握手时间", "证书时间", "CDN", "热门", "推荐", "页面状态"}
 
-// showPool 分页浏览候选池，并在这里分派详情与导出。
+// showPool 分页浏览候选池，并在这里分派详情、筛选与导出。
 func (a *App) showPool() error {
 	if a.report == nil || len(a.report.Verdicts) == 0 {
 		a.warn("候选池为空：先跑一次快速体检或一键测试。")
 		return nil
 	}
-	pages := (len(a.report.Verdicts) + pageSize - 1) / pageSize
+	filter := view.Filter{}
 	page := 1
 
 	for {
-		a.printPoolHead()
-		renderTable(a.out, poolHeaders, poolRows(a.report.Verdicts, page))
+		matched := a.filteredVerdicts(filter)
+		pages := (len(matched) + pageSize - 1) / pageSize
+		if pages == 0 {
+			pages = 1
+		}
+		if page > pages {
+			page = pages
+		}
+
+		a.printPoolHead(filter, len(matched))
+		if len(matched) == 0 {
+			fmt.Fprintf(a.out, " 当前筛选下没有结果（共 %d 条候选）。\n", len(a.report.Verdicts))
+		} else {
+			renderTable(a.out, poolHeaders, poolRows(matched, page))
+		}
 
 		cmd, err := a.line(fmt.Sprintf(
-			"第 %d/%d 页  [回车]n 下一页  p 上一页  g <页> 跳页  d <序号> 详情  e 导出  q 返回: ", page, pages))
+			"第 %d/%d 页  [回车]n 下一页  p 上一页  g <页> 跳页  f 筛选  d <序号> 详情  e 导出  q 返回: ",
+			page, pages))
 		if err != nil {
 			return err
 		}
@@ -55,9 +72,18 @@ func (a *App) showPool() error {
 			} else {
 				a.warn("跳页需要 1..%d 之间的页码，例如 g 2。", pages)
 			}
+		case cmd == "f":
+			if err := a.editFilter(&filter); err != nil {
+				return err
+			}
+			page = 1
 		case strings.HasPrefix(cmd, "d"):
 			if n, ok := parseArg(cmd); ok {
-				if err := a.showDetail(n); err != nil {
+				if n < 1 || n > len(matched) {
+					a.warn("序号 %d 超出当前筛选范围（1..%d）。", n, len(matched))
+					continue
+				}
+				if err := a.showDetail(matched[n-1]); err != nil {
 					return err
 				}
 			} else {
@@ -75,11 +101,33 @@ func (a *App) showPool() error {
 	}
 }
 
-func (a *App) printPoolHead() {
+// filteredVerdicts 按当前筛选条件过滤候选，保持报告里的原始次序。
+func (a *App) filteredVerdicts(filter view.Filter) []model.Verdict {
+	out := make([]model.Verdict, 0, len(a.report.Verdicts))
+	now := time.Now()
+	for _, v := range a.report.Verdicts {
+		if filter.Match(view.Measure(v, a.viewOptions(), now)) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// viewOptions 说明当前结果是否采集过软信号，决定 CDN / 热门 / 页面状态记「未测」还是「无」。
+func (a *App) viewOptions() view.Options {
+	return view.Options{Signals: !a.report.Params.NoSignal}
+}
+
+func (a *App) printPoolHead(filter view.Filter, matched int) {
 	fmt.Fprintf(a.out, "\n== 候选池 · %s · %s ==\n", shortTime(a.report.Started), summaryLine(a.report))
 	if a.report.Kind == onetest.Kind {
 		fmt.Fprintf(a.out, " %s\n", topPickLine(a.report))
 	}
+	head := " 筛选：" + filter.Describe()
+	if filter.Active() {
+		head += fmt.Sprintf("（命中 %d / %d 条）", matched, len(a.report.Verdicts))
+	}
+	fmt.Fprintf(a.out, "%s\n", head)
 }
 
 // parseArg 解析 "d 3" / "g 2" 这类命令后面的序号。
@@ -95,8 +143,13 @@ func parseArg(cmd string) (int, bool) {
 	return n, true
 }
 
-// poolRows 取第 page 页的行，序号是全局序号，翻页后连续。
+// poolRows 取第 page 页的行，序号是筛选结果里的全局序号，翻页后连续。
 func poolRows(vs []model.Verdict, page int) [][]string {
+	return poolRowsAt(vs, page, view.Options{Signals: true}, time.Now())
+}
+
+// poolRowsAt 是 poolRows 的可注入版本：now 决定证书剩余天数，opt 决定未测列的显示。
+func poolRowsAt(vs []model.Verdict, page int, opt view.Options, now time.Time) [][]string {
 	start := (page - 1) * pageSize
 	if start >= len(vs) {
 		return nil
@@ -108,33 +161,34 @@ func poolRows(vs []model.Verdict, page int) [][]string {
 	rows := make([][]string, 0, end-start)
 	for i := start; i < end; i++ {
 		v := vs[i]
+		m := view.Measure(v, opt, now)
 		rows = append(rows, []string{
 			strconv.Itoa(i + 1),
-			v.Grade,
 			passText(v.Pass),
 			v.Candidate.Domain,
 			v.Candidate.IP,
-			fieldOfHandshake(v.Candidate.SameSite, func(h *model.Handshake) string { return h.ALPN }),
-			latencyText(v.Candidate.SameSite),
-			strings.Join(v.FailedGates(), "/"),
+			m.HandshakeText(),
+			m.CertText(),
+			m.CDNText(),
+			m.HotText(),
+			m.StarText(),
+			m.PageText(),
 		})
 	}
 	return rows
 }
 
 // showDetail 打印一条候选的完整判定过程。
-func (a *App) showDetail(idx int) error {
-	if idx < 1 || idx > len(a.report.Verdicts) {
-		a.warn("序号 %d 超出范围（1..%d）。", idx, len(a.report.Verdicts))
-		return nil
-	}
-	v := a.report.Verdicts[idx-1]
+func (a *App) showDetail(v model.Verdict) error {
 	c := v.Candidate
+	m := view.Measure(v, a.viewOptions(), time.Now())
 
 	fmt.Fprintf(a.out, "\n%s\n 详情 · %s\n%s\n", thin, c.Domain, thin)
 	fmt.Fprintf(a.out, " 目标地址   %s:%d\n", c.IP, c.Port)
 	fmt.Fprintf(a.out, " 判定       %s   推荐度 %s   分数 %d   耗时 %s\n",
 		passText(v.Pass), v.Grade, v.Score, v.Duration.Round(time.Millisecond))
+	fmt.Fprintf(a.out, " 展示口径   握手 %s · 证书 %s · CDN %s · 热门 %s · 推荐 %s · 页面 %s\n",
+		m.HandshakeText(), m.CertText(), m.CDNText(), m.HotText(), m.StarText(), m.PageText())
 
 	fmt.Fprint(a.out, "\n 硬门槛（缺一即不可用）\n")
 	for _, g := range v.Gates {
@@ -245,18 +299,4 @@ func boolText(b bool) string {
 		return "是"
 	}
 	return "否"
-}
-
-func fieldOfHandshake(h *model.Handshake, pick func(*model.Handshake) string) string {
-	if h == nil {
-		return ""
-	}
-	return pick(h)
-}
-
-func latencyText(h *model.Handshake) string {
-	if h == nil {
-		return ""
-	}
-	return strconv.FormatInt(h.Latency.Milliseconds(), 10) + "ms"
 }

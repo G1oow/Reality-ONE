@@ -17,6 +17,15 @@ const (
 	LevelNone   = "-"
 )
 
+// 软信号名称，结果表的 CDN / 热门列按这些名字取值。
+const (
+	SignalCDN      = "CDN"
+	SignalHot      = "热门站"
+	SignalLatency  = "延迟"
+	SignalStatus   = "状态码"
+	SignalRedirect = "重定向"
+)
+
 // Signals 采集候选的全部软信号。任何一个信号都只影响推荐度，不影响 Pass。
 func Signals(ctx context.Context, cand *model.Candidate, opt Options) []model.Signal {
 	var out []model.Signal
@@ -101,7 +110,7 @@ func cdnSignal(ctx context.Context, cand *model.Candidate, opt Options) *model.S
 		return nil
 	}
 	return &model.Signal{
-		Name:    "CDN",
+		Name:    SignalCDN,
 		Level:   level,
 		Detail:  strings.Join(evidence, "; "),
 		Penalty: cdnPenalty(level),
@@ -113,7 +122,7 @@ func hotSignal(domain string) *model.Signal {
 	d := strings.ToLower(domain)
 	for _, hot := range hotDomains {
 		if d == hot || strings.HasSuffix(d, "."+hot) {
-			return &model.Signal{Name: "热门站", Level: LevelHigh, Detail: "命中清单 " + hot, Penalty: 30}
+			return &model.Signal{Name: SignalHot, Level: LevelHigh, Detail: "命中清单 " + hot, Penalty: 30}
 		}
 	}
 	return nil
@@ -127,13 +136,13 @@ func latencySignal(hs *model.Handshake) *model.Signal {
 	ms := hs.Latency.Milliseconds()
 	switch {
 	case ms > 3000:
-		return &model.Signal{Name: "延迟", Level: LevelHigh, Detail: itoa(ms) + " ms", Penalty: 30}
+		return &model.Signal{Name: SignalLatency, Level: LevelHigh, Detail: itoa(ms) + " ms", Penalty: 30}
 	case ms > 1500:
-		return &model.Signal{Name: "延迟", Level: LevelMedium, Detail: itoa(ms) + " ms", Penalty: 20}
+		return &model.Signal{Name: SignalLatency, Level: LevelMedium, Detail: itoa(ms) + " ms", Penalty: 20}
 	case ms > 800:
-		return &model.Signal{Name: "延迟", Level: LevelLow, Detail: itoa(ms) + " ms", Penalty: 10}
+		return &model.Signal{Name: SignalLatency, Level: LevelLow, Detail: itoa(ms) + " ms", Penalty: 10}
 	default:
-		return &model.Signal{Name: "延迟", Level: LevelNone, Detail: itoa(ms) + " ms", Penalty: 0}
+		return &model.Signal{Name: SignalLatency, Level: LevelNone, Detail: itoa(ms) + " ms", Penalty: 0}
 	}
 }
 
@@ -145,7 +154,7 @@ func statusSignal(cand *model.Candidate) *model.Signal {
 	}
 	if !naturalStatus[h.StatusCode] {
 		return &model.Signal{
-			Name:    "状态码",
+			Name:    SignalStatus,
 			Level:   LevelMedium,
 			Detail:  itoa(int64(h.StatusCode)) + " 不常见",
 			Penalty: 15,
@@ -154,7 +163,7 @@ func statusSignal(cand *model.Candidate) *model.Signal {
 	if loc := h.Location; loc != "" {
 		host := hostOf(loc)
 		if host != "" && !strings.EqualFold(host, cand.Domain) {
-			return &model.Signal{Name: "重定向", Level: LevelLow, Detail: "跳转到 " + host, Penalty: 10}
+			return &model.Signal{Name: SignalRedirect, Level: LevelLow, Detail: "跳转到 " + host, Penalty: 10}
 		}
 	}
 	return nil
