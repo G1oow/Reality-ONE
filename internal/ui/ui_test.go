@@ -18,6 +18,7 @@ import (
 	"github.com/G1oow/Reality-ONE/internal/scan"
 	"github.com/G1oow/Reality-ONE/internal/store"
 	"github.com/G1oow/Reality-ONE/internal/update"
+	"github.com/G1oow/Reality-ONE/internal/view"
 )
 
 // harness 用 strings.Reader 喂输入、bytes.Buffer 收输出，并把所有外部副作用换成桩，
@@ -509,7 +510,7 @@ func TestDisplayWidth(t *testing.T) {
 	}
 }
 
-func TestStarText(t *testing.T) {
+func TestStarBar(t *testing.T) {
 	cases := map[string]string{
 		"A": "★★★★★",
 		"B": "★★★★☆",
@@ -519,8 +520,89 @@ func TestStarText(t *testing.T) {
 		"":  "-",
 	}
 	for grade, want := range cases {
-		if got := starText(grade); got != want {
-			t.Fatalf("starText(%q) = %q，期望 %q", grade, got, want)
+		if got := view.StarBar(grade); got != want {
+			t.Fatalf("view.StarBar(%q) = %q，期望 %q", grade, got, want)
 		}
+	}
+}
+
+// withSignals 给候选补上软信号与 HTTP 观测，覆盖 CDN / 热门 / 页面状态三列。
+func withSignals(v model.Verdict, cdnLevel string, hot bool, status int) model.Verdict {
+	if cdnLevel != "" {
+		v.Signals = append(v.Signals, model.Signal{Name: "CDN", Level: cdnLevel})
+	}
+	if hot {
+		v.Signals = append(v.Signals, model.Signal{Name: "热门站", Level: "高"})
+	}
+	v.Candidate.HTTP = &model.HTTPResult{OK: true, StatusCode: status}
+	return v
+}
+
+// TestPoolShowsSixMetricColumns 确认结果表带齐六个展示列，且取值落在表体里。
+func TestPoolShowsSixMetricColumns(t *testing.T) {
+	rep := &model.Report{
+		Version: 1, Kind: "check",
+		Started: time.Now().Add(-time.Second), Finished: time.Now(),
+		Verdicts: []model.Verdict{
+			withSignals(passVerdict("203.0.113.9", "clean.test", "A", 0, 42*time.Millisecond), "", false, 200),
+			withSignals(passVerdict("203.0.113.10", "cdn.test", "C", 65, 620*time.Millisecond), "高", true, 301),
+		},
+	}
+	h := newHarness(t, config.Default(), "3\nq\n", rep)
+	text := h.run(t)
+
+	for _, want := range []string{"握手时间", "证书时间", "CDN", "热门", "推荐", "页面状态"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("结果表应出现列 %q，实际：\n%s", want, text)
+		}
+	}
+	for _, want := range []string{"42ms", "620ms", "200", "301", "高"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("结果表应出现取值 %q，实际：\n%s", want, text)
+		}
+	}
+}
+
+// TestPoolFilterNarrowsRows 确认筛选只影响列表：命中数下降，导出仍写完整报告。
+func TestPoolFilterNarrowsRows(t *testing.T) {
+	rep := &model.Report{
+		Version: 1, Kind: "check",
+		Started: time.Now().Add(-time.Second), Finished: time.Now(),
+		Verdicts: []model.Verdict{
+			withSignals(passVerdict("203.0.113.9", "clean.test", "A", 0, 42*time.Millisecond), "", false, 200),
+			withSignals(passVerdict("203.0.113.10", "cdn.test", "C", 65, 620*time.Millisecond), "高", true, 301),
+		},
+	}
+	// f → 筛选：星数 0（不限）、CDN 2（仅未检出）、热门 0、证书 0、页面 0。
+	h := newHarness(t, config.Default(), "3\nf\n0\n2\n0\n0\n0\nq\n", rep)
+	text := h.run(t)
+
+	if !strings.Contains(text, "命中 1 / 2 条") {
+		t.Fatalf("筛选后应只剩 1 条，实际：\n%s", text)
+	}
+	if !strings.Contains(text, "clean.test") {
+		t.Fatalf("未检出 CDN 的候选应保留，实际：\n%s", text)
+	}
+	// 头部摘要始终按完整报告统计，筛选不改口径。
+	if !strings.Contains(text, "共 2 条") {
+		t.Fatalf("摘要应按完整报告统计，实际：\n%s", text)
+	}
+}
+
+// TestPoolFilterEmpty 确认筛到空集时给出说明而不是崩掉。
+func TestPoolFilterEmpty(t *testing.T) {
+	rep := &model.Report{
+		Version: 1, Kind: "check",
+		Started: time.Now().Add(-time.Second), Finished: time.Now(),
+		Verdicts: []model.Verdict{
+			withSignals(passVerdict("203.0.113.9", "clean.test", "A", 0, 42*time.Millisecond), "", false, 200),
+		},
+	}
+	// 要求「仅热门」，但唯一的候选不是热门。
+	h := newHarness(t, config.Default(), "3\nf\n0\n0\n1\n0\n0\nq\n", rep)
+	text := h.run(t)
+
+	if !strings.Contains(text, "当前筛选下没有结果") {
+		t.Fatalf("空集应有说明，实际：\n%s", text)
 	}
 }

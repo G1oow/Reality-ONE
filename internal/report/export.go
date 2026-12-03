@@ -9,8 +9,10 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/G1oow/Reality-ONE/internal/model"
+	"github.com/G1oow/Reality-ONE/internal/view"
 )
 
 // 支持的导出格式。
@@ -44,41 +46,64 @@ func Encode(w io.Writer, r *model.Report, format string) error {
 	}
 }
 
-// CSV 导出一张表，列与界面表格保持一致。
+// CSV 导出一张表，列与界面结果表保持一致，取值口径同样来自 internal/view。
 func CSV(w io.Writer, r *model.Report) error {
 	cw := csv.NewWriter(w)
 	defer cw.Flush()
 
-	header := []string{"域名", "IP", "端口", "判定", "推荐度", "分数", "TLS", "ALPN", "曲线", "证书域名", "签发者", "同站校验", "延迟ms", "失败门槛", "CDN", "热门站"}
+	header := []string{"判定", "域名", "IP", "端口", "推荐度", "星数", "分数", "握手时间ms", "证书剩余天数", "CDN", "热门", "页面状态", "TLS", "ALPN", "曲线", "证书域名", "签发者", "同站校验", "失败门槛", "重定向"}
 	if err := cw.Write(header); err != nil {
 		return err
 	}
 
+	opt := view.Options{Signals: !r.Params.NoSignal}
+	now := time.Now()
 	for _, v := range r.Verdicts {
 		c := v.Candidate
+		m := view.Measure(v, opt, now)
 		row := []string{
+			passText(v.Pass),
 			c.Domain,
 			c.IP,
 			strconv.Itoa(c.Port),
-			passText(v.Pass),
 			v.Grade,
+			strconv.Itoa(m.Stars),
 			strconv.Itoa(v.Score),
+			csvInt(m.HandshakeOK, m.HandshakeMS),
+			csvInt(m.CertOK, m.CertDays),
+			m.CDNText(),
+			m.HotText(),
+			m.PageText(),
 			fieldOf(c.SameSite, func(h *model.Handshake) string { return h.Version }),
 			fieldOf(c.SameSite, func(h *model.Handshake) string { return h.ALPN }),
 			fieldOf(c.SameSite, func(h *model.Handshake) string { return h.Curve }),
 			certCN(c.SameSite),
 			certIssuer(c.SameSite),
 			sameSiteText(v),
-			strconv.FormatInt(latencyMs(c.SameSite), 10),
 			strings.Join(v.FailedGates(), "/"),
-			signalText(&v, "CDN"),
-			signalText(&v, "热门站"),
+			redirectOf(c.HTTP),
 		}
 		if err := cw.Write(row); err != nil {
 			return err
 		}
 	}
 	return cw.Error()
+}
+
+// csvInt 在「没测到」时留空，避免把缺测写成 0。
+func csvInt(known bool, v int) string {
+	if !known {
+		return ""
+	}
+	return strconv.Itoa(v)
+}
+
+// redirectOf 返回 HTTP 重定向目标，没有则留空。
+func redirectOf(h *model.HTTPResult) string {
+	if h == nil || !h.OK {
+		return ""
+	}
+	return h.Location
 }
 
 // JSON 导出完整报告。

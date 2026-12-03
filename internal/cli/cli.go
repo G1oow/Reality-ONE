@@ -9,12 +9,14 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/G1oow/Reality-ONE/internal/config"
 	"github.com/G1oow/Reality-ONE/internal/model"
 	"github.com/G1oow/Reality-ONE/internal/report"
 	"github.com/G1oow/Reality-ONE/internal/scan"
 	"github.com/G1oow/Reality-ONE/internal/ui"
+	"github.com/G1oow/Reality-ONE/internal/view"
 )
 
 const usage = `Reality-ONE —— Reality 伪装域名查询面板
@@ -184,20 +186,19 @@ func printTable(w io.Writer, r *model.Report) {
 		stats.Total, stats.Passed, stats.Failed, stats.GradeA, stats.GradeB, stats.GradeC, stats.GradeD,
 		r.Finished.Sub(r.Started).Round(1e6))
 
-	headers := []string{"推荐度", "判定", "域名", "IP", "ALPN", "延迟", "失败门槛"}
+	headers := []string{"判定", "域名", "IP", "握手时间", "证书时间", "CDN", "热门", "推荐", "页面状态", "失败门槛"}
+	opt := view.Options{Signals: !r.Params.NoSignal}
+	now := time.Now()
 	rows := make([][]string, 0, len(r.Verdicts))
 	for _, v := range r.Verdicts {
-		alpn, latency := "", ""
-		if h := v.Candidate.SameSite; h != nil {
-			alpn = h.ALPN
-			latency = fmt.Sprintf("%dms", h.Latency.Milliseconds())
-		}
+		m := view.Measure(v, opt, now)
 		pass := "不通过"
 		if v.Pass {
 			pass = "通过"
 		}
 		rows = append(rows, []string{
-			v.Grade, pass, v.Candidate.Domain, v.Candidate.IP, alpn, latency,
+			pass, v.Candidate.Domain, v.Candidate.IP,
+			m.HandshakeText(), m.CertText(), m.CDNText(), m.HotText(), m.StarText(), m.PageText(),
 			strings.Join(v.FailedGates(), "/"),
 		})
 	}
