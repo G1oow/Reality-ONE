@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/G1oow/Reality-ONE/internal/model"
+	"github.com/G1oow/Reality-ONE/internal/onetest"
 	"github.com/G1oow/Reality-ONE/internal/report"
 )
 
@@ -19,7 +20,7 @@ var poolHeaders = []string{"序号", "推荐度", "判定", "域名", "IP", "ALP
 // showPool 分页浏览候选池，并在这里分派详情与导出。
 func (a *App) showPool() error {
 	if a.report == nil || len(a.report.Verdicts) == 0 {
-		a.warn("候选池为空：先跑一次快速体检或网段扫描。")
+		a.warn("候选池为空：先跑一次快速体检或一键测试。")
 		return nil
 	}
 	pages := (len(a.report.Verdicts) + pageSize - 1) / pageSize
@@ -76,6 +77,9 @@ func (a *App) showPool() error {
 
 func (a *App) printPoolHead() {
 	fmt.Fprintf(a.out, "\n== 候选池 · %s · %s ==\n", shortTime(a.report.Started), summaryLine(a.report))
+	if a.report.Kind == onetest.Kind {
+		fmt.Fprintf(a.out, " %s\n", topPickLine(a.report))
+	}
 }
 
 // parseArg 解析 "d 3" / "g 2" 这类命令后面的序号。

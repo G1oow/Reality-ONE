@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/G1oow/Reality-ONE/internal/judge"
 	"github.com/G1oow/Reality-ONE/internal/model"
 	"github.com/G1oow/Reality-ONE/internal/probe"
 	"github.com/G1oow/Reality-ONE/internal/scan"
@@ -18,81 +20,93 @@ import (
 // progressBucketPct 是进度输出的节流粒度：每 5% 打一行，避免并发事件刷屏。
 const progressBucketPct = 5
 
-// runForm 收集目标、预检规模，然后执行一次体检/扫描。
-func (a *App) runForm(mode runMode) error {
-	title, hint := "网段扫描", "每行一个 CIDR / IP / 域名，`#` 开头为注释；空行结束"
-	if mode == modeCheck {
-		title, hint = "快速体检", "每行一个域名，一行多个用空格分隔；空行结束"
-	}
-	fmt.Fprintf(a.out, "\n== %s ==\n %s\n", title, hint)
-	fmt.Fprintf(a.out, " 当前参数：%s（要改参数请回菜单选 4）\n", a.paramsLine())
+// runCheck 做单域名体检：只接受一个域名，直接判定它能不能当伪装域名。
+func (a *App) runCheck() error {
+	fmt.Fprint(a.out, "\n== 快速体检 ==\n 输入一个域名（只接受单个域名；多个域名请用一键测试或 scan 子命令）\n")
+	fmt.Fprintf(a.out, " 当前参数：%s（要改参数请回菜单选 5）\n", a.paramsLine())
 
-	var lines []string
-	for {
-		text, err := a.line("目标> ")
-		if err != nil {
-			return err
-		}
-		text = strings.TrimSpace(text)
-		if text == "" {
-			break
-		}
-		if strings.HasPrefix(text, "#") {
-			continue
-		}
-		lines = append(lines, text)
+	text, err := a.line("域名> ")
+	if err != nil {
+		return err
 	}
-	input := strings.Join(lines, "\n")
-	if input == "" {
-		a.warn("请至少填一个目标（IP / CIDR / 域名）。")
+	text = strings.TrimSpace(text)
+	if text == "" {
+		a.warn("请填一个域名。")
 		return nil
 	}
 
-	specs, parseErr := probe.ParseSpecs(input)
-	if len(specs) == 0 {
+	specs, parseErr := probe.ParseSpecs(text)
+	switch {
+	case len(specs) > 1:
+		a.warn("快速体检只接受一个域名，多个请用一键测试或 scan 子命令。")
+		return nil
+	case len(specs) == 0:
 		if parseErr != nil {
 			a.warn("输入无法识别：%v", parseErr)
 		} else {
-			a.warn("输入里没有可用的目标。")
+			a.warn("请填一个域名。")
 		}
 		return nil
-	}
-	if parseErr != nil {
-		a.warn("部分输入被忽略：%v", parseErr)
+	case specs[0].Kind != probe.KindDomain:
+		a.warn("快速体检只接受域名，不接受 IP / CIDR：批量目标请用 scan 子命令。")
+		return nil
 	}
 
-	size := probe.TotalSize(specs)
-	domains := len(probe.Domains(specs))
-	fmt.Fprintf(a.out, "\n 目标 %d 项，预估 %d 个扫描单元（域名 %d 个）。\n", len(specs), size, domains)
-
-	if size > uint64(a.cfg.Limit) {
-		fmt.Fprintf(a.out, " 警告：预估 %d 个单元超过上限 %d，扫描会直接拒绝执行。\n", size, a.cfg.Limit)
-		ans, err := a.line(" 输入 yes 继续，直接回车取消: ")
-		if err != nil {
-			return err
-		}
-		if strings.ToLower(strings.TrimSpace(ans)) != "yes" {
-			fmt.Fprintln(a.out, " 已取消。")
-			return nil
-		}
-	} else {
-		ok, err := a.confirm(" 开始？", true)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			fmt.Fprintln(a.out, " 已取消。")
-			return nil
-		}
+	domain := specs[0].Raw
+	fmt.Fprintf(a.out, "\n 目标：%s（端口 %d）\n", domain, a.cfg.Port)
+	ok, err := a.confirm(" 开始？", true)
+	if err != nil {
+		return err
 	}
-	return a.execute(input)
+	if !ok {
+		fmt.Fprintln(a.out, " 已取消。")
+		return nil
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	report, runErr := a.scanFn(ctx, domain, a.cfg.ScanOptions(), a.progressEmitter())
+	return a.finish(report, runErr)
 }
 
-// execute 在后台跑扫描，把事件按行式输出回流到终端。
-func (a *App) execute(input string) error {
+// runOneTest 是一键测试：识别出口画像 → 生成候选池 → 批量扫描 → 给出最高推荐。
+func (a *App) runOneTest() error {
+	fmt.Fprint(a.out, "\n== 一键测试 ==\n")
+	fmt.Fprint(a.out, " 自动识别本机出口 IP / ASN / 地区，按出口 ASN 生成候选池批量扫描；\n")
+	fmt.Fprint(a.out, " ASN 池里没有通过硬门槛的域名时，回退到同地区前缀。\n")
+	fmt.Fprintf(a.out, " 当前参数：%s（候选池按上限 %d 规划）\n", a.paramsLine(), a.cfg.Limit)
+	fmt.Fprint(a.out, " 注意：会对同网段的 IP 发起真实 TLS 连接，只对你自己的机器使用。\n")
+
+	ok, err := a.confirm(" 开始？", true)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		fmt.Fprintln(a.out, " 已取消。")
+		return nil
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	emit := a.progressEmitter()
+	res, runErr := a.onetestFn(ctx, a.cfg.ScanOptions(), a.onetestDeps, emit)
+	for _, note := range res.Notes {
+		fmt.Fprintf(a.errOut, "%s\n", note)
+	}
+	if res.Report == nil {
+		if runErr != nil {
+			a.warn("任务未完成：%v", runErr)
+		} else {
+			a.warn("没有产出任何候选。")
+		}
+		return nil
+	}
+	return a.finish(res.Report, runErr)
+}
+
+// progressEmitter 返回一个把扫描事件渲染成行式输出的回调，含 5% 节流。
+func (a *App) progressEmitter() func(scan.Event) {
 	var (
 		mu         sync.Mutex
 		total      int
@@ -100,7 +114,6 @@ func (a *App) execute(input string) error {
 		lastBucket = -1
 	)
 
-	// 进度节流：与 cli 一致，每 5% 一行；通过的候选另有一行即时输出。
 	printProgress := func() {
 		if total <= 0 || done <= 0 {
 			return
@@ -112,8 +125,8 @@ func (a *App) execute(input string) error {
 		}
 	}
 
-	// emit 会被多个 worker 并发调用，这里整段加锁，保证输出不交错。
-	emit := func(ev scan.Event) {
+	// 回调会被多个 worker 并发调用，这里整段加锁，保证输出不交错。
+	return func(ev scan.Event) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch ev.Kind {
@@ -142,9 +155,10 @@ func (a *App) execute(input string) error {
 			printProgress()
 		}
 	}
+}
 
-	report, runErr := a.scanFn(ctx, input, a.cfg.ScanOptions(), emit)
-
+// finish 保存快照、打印摘要与最高推荐，然后询问是否进候选池。
+func (a *App) finish(report *model.Report, runErr error) error {
 	if report != nil {
 		a.report = report
 		if saveErr := a.saveSnap(report); saveErr != nil {
@@ -164,6 +178,7 @@ func (a *App) execute(input string) error {
 	}
 
 	fmt.Fprintf(a.out, "\n %s\n", summaryLine(report))
+	fmt.Fprintf(a.out, " %s\n", topPickLine(report))
 	ans, err := a.line(" 回车查看候选池（q 回菜单）: ")
 	if err != nil {
 		return err
@@ -180,4 +195,28 @@ func summaryLine(r *model.Report) string {
 	return fmt.Sprintf("共 %d 条：通过 %d，不通过 %d（A %d / B %d / C %d / D %d）耗时 %s",
 		s.Total, s.Passed, s.Failed, s.GradeA, s.GradeB, s.GradeC, s.GradeD,
 		r.Finished.Sub(r.Started).Round(time.Millisecond))
+}
+
+// topPickLine 给出最高推荐的域名；没有通过硬门槛的候选时明确说明。
+func topPickLine(r *model.Report) string {
+	best, ok := scan.Best(r)
+	if !ok {
+		return "最高推荐：未找到通过硬门槛的域名"
+	}
+	c := best.Candidate
+	latency := "-"
+	if c.SameSite != nil && c.SameSite.OK {
+		latency = strconv.FormatInt(c.SameSite.Latency.Milliseconds(), 10) + "ms"
+	}
+	return fmt.Sprintf("最高推荐：%s（推荐度 %s · %s · 分数 %d · 延迟 %s · %s）",
+		c.Domain, best.Grade, starText(best.Grade), best.Score, latency, c.IP)
+}
+
+// starText 把推荐度渲染成星条，星数口径见 judge.Stars。
+func starText(grade string) string {
+	n := judge.Stars(grade)
+	if n == 0 {
+		return "-"
+	}
+	return strings.Repeat("★", n) + strings.Repeat("☆", 5-n)
 }
