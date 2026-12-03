@@ -91,7 +91,7 @@ func (a *App) Run() error {
 // menuOnce 画一次菜单并处理一个选择。
 func (a *App) menuOnce() error {
 	a.printMenu()
-	choice, err := a.line("选择 [1-6/q]: ")
+	choice, err := a.line("选择 [1-5/q]: ")
 	if err != nil {
 		return err
 	}
@@ -99,17 +99,15 @@ func (a *App) menuOnce() error {
 	case "", "m", "menu":
 		return nil
 	case "1":
-		return a.runCheck()
-	case "2":
 		return a.runOneTest()
+	case "2":
+		return a.runCheck()
 	case "3":
 		return a.showPool()
 	case "4":
 		return a.showUpdate()
 	case "5":
 		return a.showSettings()
-	case "6":
-		return a.showAbout()
 	case "q", "quit", "exit", "0":
 		return io.EOF
 	}
@@ -124,12 +122,11 @@ const (
 
 func (a *App) printMenu() {
 	fmt.Fprintf(a.out, "\n%s\n Reality-ONE %s · Reality 伪装域名查询面板\n%s\n", rule, Version, rule)
-	fmt.Fprint(a.out, " 1) 快速体检    输入一个域名，直接判定能不能当伪装域名\n")
-	fmt.Fprint(a.out, " 2) 一键测试    识别出口 IP / ASN / 地区 → 生成候选池 → 批量扫描 → 给出最佳域名\n")
+	fmt.Fprint(a.out, " 1) 一键测试    识别出口 IP / ASN / 地区 → 生成候选池 → 批量扫描 → 给出最佳域名\n")
+	fmt.Fprint(a.out, " 2) 快速体检    输入一个域名，直接判定能不能当伪装域名\n")
 	fmt.Fprint(a.out, " 3) 候选池      查看本次结果、逐条详情与导出\n")
 	fmt.Fprint(a.out, " 4) 更新        检查并安装新版本\n")
 	fmt.Fprint(a.out, " 5) 设置        端口 / 并发 / 超时 / 上限 / 软信号\n")
-	fmt.Fprint(a.out, " 6) 关于        版本、判定口径与许可\n")
 	fmt.Fprint(a.out, " q) 退出\n")
 	fmt.Fprintf(a.out, "%s\n %s\n", thin, a.statusLine())
 }
@@ -224,30 +221,6 @@ func (a *App) askInt(prompt string, cur, min, max int) (int, error) {
 // warn 把提示写到 stderr，不污染重定向到文件的菜单与结果。
 func (a *App) warn(format string, args ...any) {
 	fmt.Fprintf(a.errOut, " "+format+"\n", args...)
-}
-
-func (a *App) showAbout() error {
-	fmt.Fprintf(a.out, "\n%s\n Reality-ONE %s\n%s\n\n", rule, Version, rule)
-	fmt.Fprint(a.out, `一个跑在 VPS 上的行式菜单面板：单域名体检、按出口 ASN 一键批量测试，
-再给出可用的 Reality 伪装域名与最高推荐。
-
-硬门槛（缺一即不可用）
-  可达 · TLS 1.3 · ALPN h2 · 证书链可信 · 同站校验 · X25519
-
-软信号（只影响推荐度，不否决）
-  CDN · 热门站 · 握手延迟 · 页面状态码 · 重定向
-
-推荐度与星级
-  A ★★★★★ · B ★★★★ · C ★★★ · D ★★（星级只是展示，不改变判定口径）
-
-策略参考
-  XTLS/RealiTLScanner（MPL-2.0）与 V2RaySSR/RealityChecker 的探测/判定思路；
-  代码全部自研，不复制上游实现，也不打包其数据文件。
-
-许可 MIT
-`)
-	_, err := a.line("\n回车返回菜单: ")
-	return err
 }
 
 // maybeLoadSnapshot 启动时发现上次结果就问一句要不要载入。

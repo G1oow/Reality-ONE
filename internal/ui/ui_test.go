@@ -194,21 +194,23 @@ func manyVerdicts(n int) *model.Report {
 	}
 }
 
-func TestMenuShowsSixEntriesAndStatus(t *testing.T) {
+func TestMenuShowsFiveEntriesAndStatus(t *testing.T) {
 	h := newHarness(t, config.Default(), "q\n", nil)
 	text := h.run(t)
 
 	for _, want := range []string{
-		"1) 快速体检", "2) 一键测试", "3) 候选池", "4) 更新", "5) 设置", "6) 关于", "q) 退出",
+		"1) 一键测试", "2) 快速体检", "3) 候选池", "4) 更新", "5) 设置", "q) 退出",
 		"端口 443", "并发 32", "超时 8s", "上限 4096", "软信号 开", "当前 无结果",
-		"选择 [1-6/q]",
+		"选择 [1-5/q]",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("菜单里应出现 %q，实际输出：\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "网段扫描") {
-		t.Fatalf("菜单不应再出现网段扫描：\n%s", text)
+	for _, unwanted := range []string{"关于", "网段扫描"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("菜单不应再出现 %q：\n%s", unwanted, text)
+		}
 	}
 }
 
@@ -219,7 +221,7 @@ func TestUnknownChoiceReprompts(t *testing.T) {
 	if !strings.Contains(text, `无法识别的选择 "9"`) {
 		t.Fatalf("应提示无法识别，实际输出：\n%s", text)
 	}
-	if got := strings.Count(text, "选择 [1-6/q]"); got != 2 {
+	if got := strings.Count(text, "选择 [1-5/q]"); got != 2 {
 		t.Fatalf("无法识别的输入应重画菜单（期望两次提示），实际 %d 次", got)
 	}
 }
@@ -228,27 +230,13 @@ func TestEOFExitsCleanly(t *testing.T) {
 	h := newHarness(t, config.Default(), "", nil)
 	text := h.run(t)
 
-	if got := strings.Count(text, "选择 [1-6/q]"); got != 1 {
+	if got := strings.Count(text, "选择 [1-5/q]"); got != 1 {
 		t.Fatalf("输入立刻结束时应只画一次菜单，实际 %d 次", got)
 	}
 }
 
-func TestAboutThenBack(t *testing.T) {
-	h := newHarness(t, config.Default(), "6\n\nq\n", nil)
-	text := h.run(t)
-
-	for _, want := range []string{
-		"硬门槛（缺一即不可用）", "软信号（只影响推荐度，不否决）",
-		"推荐度与星级", "A ★★★★★", "许可 MIT", "回车返回菜单",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("关于页应出现 %q，实际输出：\n%s", want, text)
-		}
-	}
-}
-
 func TestCheckAcceptsSingleDomain(t *testing.T) {
-	h := newHarness(t, config.Default(), "1\nexample.test\n\n\n\nq\n", nil)
+	h := newHarness(t, config.Default(), "2\nexample.test\n\n\n\nq\n", nil)
 	text := h.run(t)
 
 	if h.scanCalls != 1 {
@@ -265,7 +253,7 @@ func TestCheckAcceptsSingleDomain(t *testing.T) {
 }
 
 func TestCheckRejectsMultipleDomains(t *testing.T) {
-	h := newHarness(t, config.Default(), "1\nexample.test foo.test\nq\n", nil)
+	h := newHarness(t, config.Default(), "2\nexample.test foo.test\nq\n", nil)
 	text := h.run(t)
 
 	if h.scanCalls != 0 {
@@ -278,7 +266,7 @@ func TestCheckRejectsMultipleDomains(t *testing.T) {
 
 func TestCheckRejectsIPAndCIDR(t *testing.T) {
 	for _, target := range []string{"192.0.2.1", "192.0.2.0/28"} {
-		h := newHarness(t, config.Default(), "1\n"+target+"\nq\n", nil)
+		h := newHarness(t, config.Default(), "2\n"+target+"\nq\n", nil)
 		text := h.run(t)
 
 		if h.scanCalls != 0 {
@@ -291,7 +279,7 @@ func TestCheckRejectsIPAndCIDR(t *testing.T) {
 }
 
 func TestCheckRejectsEmptyInput(t *testing.T) {
-	h := newHarness(t, config.Default(), "1\n\nq\n", nil)
+	h := newHarness(t, config.Default(), "2\n\nq\n", nil)
 	text := h.run(t)
 
 	if h.scanCalls != 0 {
@@ -303,7 +291,7 @@ func TestCheckRejectsEmptyInput(t *testing.T) {
 }
 
 func TestOneTestShowsTopPickWithStars(t *testing.T) {
-	h := newHarness(t, config.Default(), "2\n\n\n\nq\n", nil)
+	h := newHarness(t, config.Default(), "1\n\n\n\nq\n", nil)
 	text := h.run(t)
 
 	if h.onetestRuns != 1 {
@@ -327,7 +315,7 @@ func TestOneTestShowsTopPickWithStars(t *testing.T) {
 }
 
 func TestOneTestWithoutPassingCandidate(t *testing.T) {
-	h := newHarness(t, config.Default(), "2\n\n\n\nq\n", nil)
+	h := newHarness(t, config.Default(), "1\n\n\n\nq\n", nil)
 	// 桩改成只返回不通过的候选
 	h.app.onetestFn = func(context.Context, scan.Options, onetest.Deps, func(scan.Event)) (onetest.Result, error) {
 		return onetest.Result{
@@ -357,7 +345,7 @@ func TestOneTestWithoutPassingCandidate(t *testing.T) {
 }
 
 func TestOneTestCancelledBeforeStart(t *testing.T) {
-	h := newHarness(t, config.Default(), "2\nn\nq\n", nil)
+	h := newHarness(t, config.Default(), "1\nn\nq\n", nil)
 	text := h.run(t)
 
 	if h.onetestRuns != 0 {
