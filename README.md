@@ -52,6 +52,28 @@ IP / CIDR / 域名
 
 ## 安装
 
+### 一键部署（推荐）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/G1oow/Reality-ONE/main/install.sh | bash
+```
+
+脚本识别 `linux/amd64` / `linux/arm64`，从 GitHub Releases 下载对应二进制，按 `checksums.txt` 校验 sha256，装到 `/usr/local/bin`（不可写时回落到 `~/.local/bin`），最后用 `reality-one version` 自检。VPS 上不需要 Go。
+
+| 参数 | 说明 |
+|---|---|
+| `-v, --version <tag>` | 指定版本，默认取最新 release |
+| `-p, --prefix <目录>` | 安装目录，默认 `/usr/local/bin` |
+| `--repo <owner/repo>` | 覆盖仓库地址（fork 场景） |
+| `--no-verify` | 跳过 sha256 校验 |
+
+```bash
+# 指定版本与安装目录
+curl -fsSL https://raw.githubusercontent.com/G1oow/Reality-ONE/main/install.sh | bash -s -- --version v0.1.0 --prefix "$HOME/bin"
+```
+
+### 从源码构建
+
 需要 Go 1.26+。纯 Go 实现，不吃 CGO，也不带任何外部数据文件。
 
 ```bash
@@ -61,7 +83,7 @@ go build -trimpath -ldflags "-s -w" -o reality-one ./cmd/reality-one
 go run ./cmd/reality-one
 ```
 
-产物是静态单文件。CI 会为 `linux/amd64` 与 `linux/arm64` 交叉编译，见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。
+产物是静态单文件。CI 会为 `linux/amd64` 与 `linux/arm64` 交叉编译，见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)；推 `v*` tag 会触发 [`.github/workflows/release.yml`](.github/workflows/release.yml) 发布这两个架构的二进制与 `checksums.txt`，一键部署命令依赖它。
 
 ## 使用
 
