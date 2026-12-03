@@ -6,6 +6,37 @@
 
 跑在 VPS 上的 **Reality 伪装域名查询面板**：菜单驱动的终端界面（TUI），扫描网段找出候选域名，用硬门槛判定哪些真的能当 Reality 的 `serverNames`，再按推荐度排序、导出。
 
+## 快速开始
+
+一键安装（Linux `amd64` / `arm64`，VPS 上不需要 Go）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/G1oow/Reality-ONE/main/install.sh | bash
+```
+
+脚本从 GitHub Releases 取对应架构的二进制，按 `checksums.txt` 校验 sha256，装到 `/usr/local/bin`（不可写时回落到 `~/.local/bin`），最后用 `reality-one version` 自检。
+
+装完敲 `reality-one` 就是主菜单：
+
+```text
+╔═════════════════════════ Reality-ONE 主菜单 ═════════════════════════╗
+║1) 快速体检                                                           ║
+║   输入域名，直接判定能不能当伪装域名                                 ║
+║2) 网段扫描                                                           ║
+║   输入 CIDR / IP，扫出默认证书里的候选并逐个回连校验                 ║
+║3) 候选池                                                             ║
+║   查看本次结果、逐条详情与导出                                       ║
+║4) 设置                                                               ║
+║   端口 / 并发 / 超时 / 上限 / 软信号                                 ║
+║5) 关于                                                               ║
+║   版本、判定口径与许可                                               ║
+║q) 退出                                                               ║
+╚══════════════════════════════════════════════════════════════════════╝
+ 端口 443 · 并发 32 · 超时 8s · 上限 4096 · 软信号 开 · 当前 无结果
+```
+
+`↑` `↓` 选择、数字键 `1`–`5` 直达、`Enter` 确认、`q` 退出；不进面板只跑脚本时用 `reality-one check example.com`。脚本参数与源码构建见 [安装](#安装)。
+
 > Reality 的 dest 填 `IP:443` 时，客户端握手用的 SNI 必须能从这台 IP 上拿到匹配的证书，否则握手直接失败。所以"证书里出现过这个域名"远远不够——必须回连验证。
 
 ## 它是怎么判的
@@ -54,11 +85,7 @@ IP / CIDR / 域名
 
 ### 一键部署（推荐）
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/G1oow/Reality-ONE/main/install.sh | bash
-```
-
-脚本识别 `linux/amd64` / `linux/arm64`，从 GitHub Releases 下载对应二进制，按 `checksums.txt` 校验 sha256，装到 `/usr/local/bin`（不可写时回落到 `~/.local/bin`），最后用 `reality-one version` 自检。VPS 上不需要 Go。
+命令见上方 [快速开始](#快速开始)。脚本参数：
 
 | 参数 | 说明 |
 |---|---|
