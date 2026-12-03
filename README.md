@@ -4,7 +4,7 @@
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](https://go.dev)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-跑在 VPS 上的 **Reality 伪装域名查询面板**：菜单驱动的终端界面（TUI），扫描网段找出候选域名，用硬门槛判定哪些真的能当 Reality 的 `serverNames`，再按推荐度排序、导出。
+跑在 VPS 上的 **Reality 伪装域名查询面板**：行式数字菜单的终端界面，扫描网段找出候选域名，用硬门槛判定哪些真的能当 Reality 的 `serverNames`，再按推荐度排序、导出。
 
 ## 快速开始
 
@@ -16,26 +16,24 @@ curl -fsSL https://raw.githubusercontent.com/G1oow/Reality-ONE/main/install.sh |
 
 脚本从 GitHub Releases 取对应架构的二进制，按 `checksums.txt` 校验 sha256，装到 `/usr/local/bin`（不可写时回落到 `~/.local/bin`），最后用 `reality-one version` 自检。
 
-装完敲 `reality-one` 就是主菜单：
+装完敲 `reality-one` 就是主菜单。它是行式的：打印编号、读一行输入，不占全屏、不依赖方向键：
 
 ```text
-╔═════════════════════════ Reality-ONE 主菜单 ═════════════════════════╗
-║1) 快速体检                                                           ║
-║   输入域名，直接判定能不能当伪装域名                                 ║
-║2) 网段扫描                                                           ║
-║   输入 CIDR / IP，扫出默认证书里的候选并逐个回连校验                 ║
-║3) 候选池                                                             ║
-║   查看本次结果、逐条详情与导出                                       ║
-║4) 设置                                                               ║
-║   端口 / 并发 / 超时 / 上限 / 软信号                                 ║
-║5) 关于                                                               ║
-║   版本、判定口径与许可                                               ║
-║q) 退出                                                               ║
-╚══════════════════════════════════════════════════════════════════════╝
+============================================================
+ Reality-ONE 0.1.0 · Reality 伪装域名查询面板
+============================================================
+ 1) 快速体检    输入域名，直接判定能不能当伪装域名
+ 2) 网段扫描    输入 CIDR / IP，扫出默认证书里的候选并逐个回连校验
+ 3) 候选池      查看本次结果、逐条详情与导出
+ 4) 设置        端口 / 并发 / 超时 / 上限 / 软信号
+ 5) 关于        版本、判定口径与许可
+ q) 退出
+------------------------------------------------------------
  端口 443 · 并发 32 · 超时 8s · 上限 4096 · 软信号 开 · 当前 无结果
+选择 [1-5/q]:
 ```
 
-`↑` `↓` 选择、数字键 `1`–`5` 直达、`Enter` 确认、`q` 退出；不进面板只跑脚本时用 `reality-one check example.com`。脚本参数与源码构建见 [安装](#安装)。
+输编号回车就行：`TERM=dumb`、tmux / mosh、手机 SSH 客户端都能用，退出后菜单与结果还留在滚动缓冲里，也能用管道喂输入（`printf '1\nexample.com\n\nq\n' | reality-one`）。不进面板只跑脚本时用 `reality-one check example.com`。脚本参数与源码构建见 [安装](#安装)。
 
 > Reality 的 dest 填 `IP:443` 时，客户端握手用的 SNI 必须能从这台 IP 上拿到匹配的证书，否则握手直接失败。所以"证书里出现过这个域名"远远不够——必须回连验证。
 
@@ -79,7 +77,7 @@ IP / CIDR / 域名
 推荐度：分数 ≤20 为 A，≤50 为 B，≤90 为 C，其余 D；未通过硬门槛记为 `-`。
 
 > [!NOTE]
-> 关掉软信号（`-no-signals`，或在设置页取消勾选）时不发 HTTPS 请求、不做反向 DNS，分数恒为 0，通过者一律记 A。此时只需要看"通过 / 不通过"。
+> 关掉软信号（`-no-signals`，或在菜单 `4` 里关掉软信号）时不发 HTTPS 请求、不做反向 DNS，分数恒为 0，通过者一律记 A。此时只需要看"通过 / 不通过"。
 
 ## 安装
 
@@ -123,14 +121,18 @@ ssh you@vps
 
 主菜单五项加退出：**快速体检**（输入域名直接判）、**网段扫描**（输入 CIDR / IP 扫候选）、**候选池**（看结果 / 详情 / 导出）、**设置**、**关于**。
 
-| 位置 | 按键 |
+面板只往 stdout 打菜单与结果、往 stderr 打进度与提示，不进 alt-screen、不发光标控制序列，所以退出后历史输出仍在滚动缓冲里，重定向、`tee`、`script` 都能用。
+
+| 位置 | 输入 |
 |---|---|
-| 主菜单 | `↑` `↓` 选择、数字键 `1`–`5` 快捷进入、`Enter` 确认、`q` 退出 |
-| 运行表单 | `Tab` 切换字段、`开始` 前弹确认框报告预估单元数；焦点在目标输入区时 `Esc` 返回 |
-| 进度页 | `Esc` 取消本次任务 |
-| 结果表格 | `↑` `↓` 选择、`Enter` 详情、`e` 导出、`Esc` / `q` 返回 |
-| 详情页 | `Esc` / `Enter` / `q` 返回 |
-| 导出页 | 填路径前缀，选 `CSV` / `JSON` / `域名列表` |
+| 主菜单 | `1`–`5` 进对应页、`q` 退出、直接回车重画菜单 |
+| 目标输入 | 每行一个 IP / CIDR / 域名，`#` 开头为注释，空行结束 |
+| 开始前确认 | 回车开跑；预估单元数超过上限时要输入 `yes` 才继续 |
+| 扫描中 | `Ctrl-C` 取消本次任务，回到菜单（不退出进程） |
+| 候选池 | 回车 / `n` 下一页、`p` 上一页、`g <页>` 跳页、`d <序号>` 详情、`e` 导出、`q` 返回 |
+| 详情 | 回车返回候选池 |
+| 导出 | 填路径前缀 → 选 `1` CSV / `2` JSON / `3` 域名列表 |
+| 设置 | 逐项输入，回车保留当前值，最后确认保存；`c` 清除上次快照 |
 
 启动时若发现上次结果快照，会先问要不要载入。
 
@@ -151,6 +153,9 @@ reality-one scan -domains -out good.txt < targets.txt
 
 # 扫一个 /28，关掉软信号（不发 HTTPS 请求、不做反向 DNS）
 reality-one scan -no-signals -concurrency 16 192.0.2.0/28
+
+# 面板也能用管道喂输入（自测 / 无交互场景）
+printf '1\nexample.com\n\nq\n' | reality-one
 ```
 
 | 参数 | 说明 |
@@ -184,7 +189,7 @@ reality-one scan -no-signals -concurrency 16 192.0.2.0/28
 | 配置 | `os.UserConfigDir()/reality-one/config.json`（Linux 通常是 `~/.config/reality-one/`） |
 | 上次结果快照 | 同目录 `last-run.json`，启动时询问是否载入 |
 
-优先级：命令行 flag > 配置文件 > 内置默认。设置页改动会写回配置文件；配置与快照都是原子写（临时文件 + rename），设置页里也能清除快照。
+优先级：命令行 flag > 配置文件 > 内置默认。菜单 `4` 设置的改动会写回配置文件；配置与快照都是原子写（临时文件 + rename），设置里也能清除快照。
 
 ## 和其他工具的做法差异
 
@@ -206,7 +211,7 @@ reality-one scan -no-signals -concurrency 16 192.0.2.0/28
 ```bash
 gofmt -l ./cmd ./internal   # 应为空
 go vet ./...
-go test ./...               # 全部离线：本地 TLS 夹具 + tcell 模拟屏
+go test ./...               # 全部离线：本地 TLS 夹具 + 面板输出断言
 ```
 
 `internal/tlstest` 会起本地 TLS 服务器（自签 CA、可控 ALPN / 曲线 / 协议版本），所以每条硬门槛的失败路径都能离线覆盖，不需要真实外网。
@@ -217,7 +222,7 @@ internal/model         领域对象（Candidate / Verdict / Signal / Report）
 internal/probe         TLS 握手、HTTP 软信号、目标解析与展开
 internal/judge         硬门槛 + 同站校验 + 软信号 + 推荐度
 internal/scan          并发编排与事件
-internal/ui            tview 界面（菜单/表单/进度/表格/详情/设置/导出）
+internal/ui            行式菜单面板（菜单/目标输入/进度/候选池/详情/设置/导出）
 internal/cli           非交互入口
 internal/config        配置
 internal/store         快照

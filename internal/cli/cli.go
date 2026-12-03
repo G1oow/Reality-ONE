@@ -10,8 +10,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/rivo/tview"
-
 	"github.com/G1oow/Reality-ONE/internal/config"
 	"github.com/G1oow/Reality-ONE/internal/model"
 	"github.com/G1oow/Reality-ONE/internal/report"
@@ -22,7 +20,7 @@ import (
 const usage = `Reality-ONE —— Reality 伪装域名查询面板
 
 用法:
-  reality-one                              启动菜单面板（需要终端）
+  reality-one                              启动菜单面板（任何终端可用，也可用管道喂输入）
   reality-one scan  <目标...>              非交互扫描/体检，结果打到 stdout
   reality-one check <域名...>              同上，语义上声明只做域名体检
   reality-one version                      打印版本
@@ -42,6 +40,7 @@ scan/check 常用参数:
   -quiet           不打印进度
 
 目标也可以从 stdin 读入：cat targets.txt | reality-one scan
+面板也能用管道喂输入：printf '1\nexample.com\n\nq\n' | reality-one
 `
 
 // Run 是入口分发。
@@ -71,10 +70,8 @@ func runTUI(stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 	}
-	a := ui.New(tview.NewApplication(), cfg)
-	a.PromptSnapshot()
-	if err := a.Run(); err != nil {
-		fmt.Fprintf(stderr, "面板启动失败：%v\n（需要在交互式终端里运行；脚本场景请用 reality-one scan）\n", err)
+	if runErr := ui.New(cfg, os.Stdin, os.Stdout, stderr).Run(); runErr != nil {
+		fmt.Fprintf(stderr, "面板异常退出：%v\n", runErr)
 		return 1
 	}
 	return 0

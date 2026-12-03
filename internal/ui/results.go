@@ -5,255 +5,235 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"github.com/gdamore/tcell/v2"
-	"github.com/rivo/tview"
+	"time"
 
 	"github.com/G1oow/Reality-ONE/internal/model"
 	"github.com/G1oow/Reality-ONE/internal/report"
-	"github.com/G1oow/Reality-ONE/internal/scan"
 )
 
-var tableHeaders = []string{"推荐度", "判定", "域名", "IP", "TLS", "ALPN", "延迟", "CDN", "热门", "失败门槛"}
+// pageSize 是候选池每页的条数。
+const pageSize = 20
 
-// showResults 展示候选池表格。
-func (a *App) showResults() {
+var poolHeaders = []string{"序号", "推荐度", "判定", "域名", "IP", "ALPN", "延迟", "失败门槛"}
+
+// showPool 分页浏览候选池，并在这里分派详情与导出。
+func (a *App) showPool() error {
 	if a.report == nil || len(a.report.Verdicts) == 0 {
-		a.alert("候选池为空", "先跑一次扫描或体检，结果会出现在这里。", nil)
-		return
+		a.warn("候选池为空：先跑一次快速体检或网段扫描。")
+		return nil
 	}
+	pages := (len(a.report.Verdicts) + pageSize - 1) / pageSize
+	page := 1
 
-	table := tview.NewTable().SetSelectable(true, false).SetFixed(1, 0)
-	for col, h := range tableHeaders {
-		cell := tview.NewTableCell("[::b]" + h).SetSelectable(false).SetExpansion(1)
-		table.SetCell(0, col, cell)
-	}
+	for {
+		a.printPoolHead()
+		renderTable(a.out, poolHeaders, poolRows(a.report.Verdicts, page))
 
-	for row, v := range a.report.Verdicts {
-		cells := []string{
-			gradeText(v.Grade),
-			passText(v.Pass),
-			tview.Escape(v.Candidate.Domain),
-			v.Candidate.IP,
-			fieldOfHandshake(v.Candidate.SameSite, func(h *model.Handshake) string { return h.Version }),
-			fieldOfHandshake(v.Candidate.SameSite, func(h *model.Handshake) string { return h.ALPN }),
-			latencyText(v.Candidate.SameSite),
-			signalLevel(&v, "CDN"),
-			signalLevel(&v, "热门站"),
-			tview.Escape(strings.Join(v.FailedGates(), "/")),
+		cmd, err := a.line(fmt.Sprintf(
+			"第 %d/%d 页  [回车]n 下一页  p 上一页  g <页> 跳页  d <序号> 详情  e 导出  q 返回: ", page, pages))
+		if err != nil {
+			return err
 		}
-		for col, text := range cells {
-			cell := tview.NewTableCell(text).SetExpansion(1)
-			if col <= 1 {
-				cell.SetAlign(tview.AlignCenter)
+		cmd = strings.TrimSpace(cmd)
+		switch {
+		case cmd == "", cmd == "n":
+			if page < pages {
+				page++
+			} else {
+				a.warn("已经是最后一页。")
 			}
-			table.SetCell(row+1, col, cell)
-		}
-	}
-
-	table.Select(1, 0)
-	table.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		switch ev.Key() {
-		case tcell.KeyEnter:
-			row, _ := table.GetSelection()
-			if row >= 1 && row <= len(a.report.Verdicts) {
-				a.showDetail(&a.report.Verdicts[row-1])
+		case cmd == "p":
+			if page > 1 {
+				page--
+			} else {
+				a.warn("已经是第一页。")
 			}
+		case strings.HasPrefix(cmd, "g"):
+			if n, ok := parseArg(cmd); ok && n >= 1 && n <= pages {
+				page = n
+			} else {
+				a.warn("跳页需要 1..%d 之间的页码，例如 g 2。", pages)
+			}
+		case strings.HasPrefix(cmd, "d"):
+			if n, ok := parseArg(cmd); ok {
+				if err := a.showDetail(n); err != nil {
+					return err
+				}
+			} else {
+				a.warn("看详情需要序号，例如 d 3。")
+			}
+		case cmd == "e":
+			if err := a.export(); err != nil {
+				return err
+			}
+		case cmd == "q":
 			return nil
-		case tcell.KeyEscape:
-			a.pages.SwitchToPage("menu")
-			a.app.SetFocus(a.pages)
-			return nil
-		case tcell.KeyRune:
-			switch ev.Rune() {
-			case 'e':
-				a.showExport()
-				return nil
-			case 'q':
-				a.pages.SwitchToPage("menu")
-				a.app.SetFocus(a.pages)
-				return nil
-			}
+		default:
+			a.warn("无法识别的命令 %q。", cmd)
 		}
-		return ev
-	})
-	table.SetBorder(true)
-
-	stats := scan.StatsOf(a.report)
-	head := tview.NewTextView().SetDynamicColors(true).SetText(fmt.Sprintf(
-		" [::b]%d 条[-]   [green]通过 %d[-]   [red]不通过 %d[-]   A %d / B %d / C %d / D %d   耗时 %s   [gray]%s[-]",
-		stats.Total, stats.Passed, stats.Failed, stats.GradeA, stats.GradeB, stats.GradeC, stats.GradeD,
-		a.report.Finished.Sub(a.report.Started).Round(1e6), shortTime(a.report.Started)))
-	help := tview.NewTextView().SetDynamicColors(true).
-		SetText("[gray]↑↓ 选择 · Enter 详情 · e 导出 · Esc 返回[-]")
-
-	root := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(head, 1, 0, false).
-		AddItem(table, 0, 1, true).
-		AddItem(help, 1, 0, false)
-
-	a.setPage("results", root)
-	a.app.SetFocus(table)
+	}
 }
 
-func (a *App) showDetail(arg *model.Verdict) {
-	v := *arg
+func (a *App) printPoolHead() {
+	fmt.Fprintf(a.out, "\n== 候选池 · %s · %s ==\n", shortTime(a.report.Started), summaryLine(a.report))
+}
+
+// parseArg 解析 "d 3" / "g 2" 这类命令后面的序号。
+func parseArg(cmd string) (int, bool) {
+	fields := strings.Fields(cmd)
+	if len(fields) < 2 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// poolRows 取第 page 页的行，序号是全局序号，翻页后连续。
+func poolRows(vs []model.Verdict, page int) [][]string {
+	start := (page - 1) * pageSize
+	if start >= len(vs) {
+		return nil
+	}
+	end := start + pageSize
+	if end > len(vs) {
+		end = len(vs)
+	}
+	rows := make([][]string, 0, end-start)
+	for i := start; i < end; i++ {
+		v := vs[i]
+		rows = append(rows, []string{
+			strconv.Itoa(i + 1),
+			v.Grade,
+			passText(v.Pass),
+			v.Candidate.Domain,
+			v.Candidate.IP,
+			fieldOfHandshake(v.Candidate.SameSite, func(h *model.Handshake) string { return h.ALPN }),
+			latencyText(v.Candidate.SameSite),
+			strings.Join(v.FailedGates(), "/"),
+		})
+	}
+	return rows
+}
+
+// showDetail 打印一条候选的完整判定过程。
+func (a *App) showDetail(idx int) error {
+	if idx < 1 || idx > len(a.report.Verdicts) {
+		a.warn("序号 %d 超出范围（1..%d）。", idx, len(a.report.Verdicts))
+		return nil
+	}
+	v := a.report.Verdicts[idx-1]
 	c := v.Candidate
-	var sb strings.Builder
 
-	fmt.Fprintf(&sb, "[::b]%s[-:-:-]\n", tview.Escape(c.Domain))
-	fmt.Fprintf(&sb, "目标地址   %s:%d\n", c.IP, c.Port)
-	fmt.Fprintf(&sb, "判定       %s   推荐度 [::b]%s[-:-:-]   分数 %d   耗时 %s\n\n",
-		passText(v.Pass), v.Grade, v.Score, v.Duration.Round(1e6))
+	fmt.Fprintf(a.out, "\n%s\n 详情 · %s\n%s\n", thin, c.Domain, thin)
+	fmt.Fprintf(a.out, " 目标地址   %s:%d\n", c.IP, c.Port)
+	fmt.Fprintf(a.out, " 判定       %s   推荐度 %s   分数 %d   耗时 %s\n",
+		passText(v.Pass), v.Grade, v.Score, v.Duration.Round(time.Millisecond))
 
-	sb.WriteString("[::b]硬门槛[-:-:-]\n")
+	fmt.Fprint(a.out, "\n 硬门槛（缺一即不可用）\n")
 	for _, g := range v.Gates {
-		mark := "[green]✔[-]"
+		mark := "OK"
 		if !g.Pass {
-			mark = "[red]✘[-]"
+			mark = "NG"
 		}
-		fmt.Fprintf(&sb, "%s %-12s %s\n", mark, g.Name, tview.Escape(g.Detail))
+		fmt.Fprintf(a.out, "   %s  %s %s\n", mark, padRight(g.Name, 12), g.Detail)
 	}
 
 	if len(v.Signals) > 0 {
-		sb.WriteString("\n[::b]软信号[-:-:-]（只影响推荐度）\n")
+		fmt.Fprint(a.out, "\n 软信号（只影响推荐度）\n")
 		for _, s := range v.Signals {
-			fmt.Fprintf(&sb, "  %-8s %-3s %+d  %s\n", s.Name, s.Level, s.Penalty, tview.Escape(s.Detail))
+			fmt.Fprintf(a.out, "   %s %s %+d  %s\n", padRight(s.Name, 8), padRight(s.Level, 3), s.Penalty, s.Detail)
 		}
 	}
 
 	if h := c.SameSite; h != nil && h.Cert != nil {
 		cert := h.Cert
-		sb.WriteString("\n[::b]证书[-:-:-]\n")
-		fmt.Fprintf(&sb, "  CN         %s\n", tview.Escape(cert.CN))
-		fmt.Fprintf(&sb, "  签发者     %s\n", tview.Escape(cert.Issuer))
-		fmt.Fprintf(&sb, "  有效期     %s → %s\n",
+		fmt.Fprint(a.out, "\n 证书\n")
+		fmt.Fprintf(a.out, "   CN         %s\n", cert.CN)
+		fmt.Fprintf(a.out, "   签发者     %s\n", cert.Issuer)
+		fmt.Fprintf(a.out, "   有效期     %s → %s\n",
 			cert.NotBefore.Format("2006-01-02"), cert.NotAfter.Format("2006-01-02"))
-		fmt.Fprintf(&sb, "  指纹       %s\n", cert.SHA256)
-		fmt.Fprintf(&sb, "  SAN        %s\n", tview.Escape(strings.Join(cert.SANs, ", ")))
+		fmt.Fprintf(a.out, "   指纹       %s\n", cert.SHA256)
+		fmt.Fprintf(a.out, "   SAN        %s\n", strings.Join(cert.SANs, ", "))
 	}
 
 	if c.Default != nil && c.Default.Cert != nil {
-		sb.WriteString("\n[::b]默认证书（不带 SNI）[-:-:-]\n")
-		fmt.Fprintf(&sb, "  CN         %s\n", tview.Escape(c.Default.Cert.CN))
-		fmt.Fprintf(&sb, "  指纹       %s\n", c.Default.Cert.SHA256)
+		fmt.Fprint(a.out, "\n 默认证书（不带 SNI）\n")
+		fmt.Fprintf(a.out, "   CN         %s\n", c.Default.Cert.CN)
+		fmt.Fprintf(a.out, "   指纹       %s\n", c.Default.Cert.SHA256)
 		same := c.SameSite != nil && c.SameSite.Cert != nil && c.SameSite.Cert.SHA256 == c.Default.Cert.SHA256
-		fmt.Fprintf(&sb, "  与 SNI 证书一致  %s\n", boolText(same))
+		fmt.Fprintf(a.out, "   与 SNI 证书一致  %s\n", boolText(same))
 	}
 
 	if h := c.HTTP; h != nil {
-		sb.WriteString("\n[::b]HTTP[-:-:-]\n")
+		fmt.Fprint(a.out, "\n HTTP\n")
 		if h.OK {
-			fmt.Fprintf(&sb, "  状态码     %d\n", h.StatusCode)
-			fmt.Fprintf(&sb, "  Server     %s\n", tview.Escape(h.Server))
-			fmt.Fprintf(&sb, "  重定向     %s\n", tview.Escape(h.Location))
-			fmt.Fprintf(&sb, "  首字节     %s\n", h.TTFB.Round(1e6))
+			fmt.Fprintf(a.out, "   状态码     %d\n", h.StatusCode)
+			fmt.Fprintf(a.out, "   Server     %s\n", h.Server)
+			fmt.Fprintf(a.out, "   重定向     %s\n", h.Location)
+			fmt.Fprintf(a.out, "   首字节     %s\n", h.TTFB.Round(time.Millisecond))
 		} else {
-			fmt.Fprintf(&sb, "  未取到响应  %s\n", tview.Escape(h.Err))
+			fmt.Fprintf(a.out, "   未取到响应  %s\n", h.Err)
 		}
 	}
 
-	view := tview.NewTextView().SetDynamicColors(true).SetScrollable(true).SetText(sb.String())
-	view.SetBorder(true).SetTitle(" 详情 ")
-	view.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev.Key() == tcell.KeyEscape || ev.Key() == tcell.KeyEnter || (ev.Key() == tcell.KeyRune && ev.Rune() == 'q') {
-			a.pages.RemovePage("detail")
-			a.app.SetFocus(a.pages)
-			return nil
-		}
-		return ev
-	})
-
-	a.pages.RemovePage("detail")
-	a.pages.AddPage("detail", centered(view, 0, 0), true, true)
-	a.app.SetFocus(view)
+	_, err := a.line("\n 回车返回候选池: ")
+	return err
 }
 
-// showExport 让用户选格式与路径导出当前报告。
-func (a *App) showExport() {
-	if a.report == nil {
-		a.alert("没有可导出的结果", "先跑一次扫描或体检。", nil)
-		return
-	}
+// export 问路径前缀与格式，把当前报告写盘。
+func (a *App) export() error {
 	base := fmt.Sprintf("./reality-one-%s", a.report.Started.Format("20060102-1504"))
-	path := tview.NewInputField().SetLabel("路径前缀 ").SetText(base).SetFieldWidth(52)
-
-	form := tview.NewForm().
-		AddFormItem(path).
-		AddButton("CSV", func() { a.doExport(path.GetText(), report.FormatCSV) }).
-		AddButton("JSON", func() { a.doExport(path.GetText(), report.FormatJSON) }).
-		AddButton("域名列表", func() { a.doExport(path.GetText(), report.FormatDomains) }).
-		AddButton("返回", func() {
-			a.pages.RemovePage("export")
-			a.pages.SwitchToPage("results")
-			a.app.SetFocus(a.pages)
-		})
-	form.SetBorder(true).SetTitle(" 导出 ")
-
-	help := tview.NewTextView().SetDynamicColors(true).
-		SetText("[gray]只有通过硬门槛的域名会进「域名列表」；CSV/JSON 含全部结果[-]")
-
-	root := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(form, 7, 0, true).
-		AddItem(help, 1, 0, false)
-
-	form.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev.Key() == tcell.KeyEscape {
-			a.pages.RemovePage("export")
-			a.pages.SwitchToPage("results")
-			return nil
-		}
-		return ev
-	})
-
-	a.pages.RemovePage("export")
-	a.pages.AddPage("export", root, true, true)
-	a.pages.SwitchToPage("export")
-	a.app.SetFocus(path)
-}
-
-func (a *App) doExport(base, format string) {
-	base = strings.TrimSpace(base)
-	if base == "" {
-		a.alert("路径为空", "请填写导出路径前缀。", nil)
-		return
+	path, err := a.line(fmt.Sprintf(" 路径前缀 [%s]: ", base))
+	if err != nil {
+		return err
 	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		path = base
+	}
+
+	choice, err := a.line(" 格式 1) CSV  2) JSON  3) 域名列表 [1]: ")
+	if err != nil {
+		return err
+	}
+	var format string
+	switch strings.TrimSpace(choice) {
+	case "", "1":
+		format = report.FormatCSV
+	case "2":
+		format = report.FormatJSON
+	case "3":
+		format = report.FormatDomains
+	default:
+		a.warn("未知格式 %q，已取消导出。", choice)
+		return nil
+	}
+
 	ext := map[string]string{
 		report.FormatCSV:     ".csv",
 		report.FormatJSON:    ".json",
 		report.FormatDomains: ".txt",
 	}[format]
-	path := strings.TrimSuffix(base, filepath.Ext(base)) + ext
-	if err := report.Write(path, a.report, format); err != nil {
-		a.alert("导出失败", err.Error(), nil)
-		return
+	out := strings.TrimSuffix(path, filepath.Ext(path)) + ext
+	if err := report.Write(out, a.report, format); err != nil {
+		a.warn("导出失败：%v", err)
+		return nil
 	}
-	a.alert("已导出", path, func() {
-		a.pages.RemovePage("export")
-		a.pages.SwitchToPage("results")
-	})
-}
-
-func gradeText(g string) string {
-	switch g {
-	case "A":
-		return "[green]A[-]"
-	case "B":
-		return "[yellow]B[-]"
-	case "C":
-		return "[orange]C[-]"
-	case "D":
-		return "[red]D[-]"
-	default:
-		return "[gray]-[-]"
+	fmt.Fprintf(a.out, " 已导出 %s\n", out)
+	if format == report.FormatDomains {
+		fmt.Fprint(a.out, " （只含通过硬门槛的域名，可直接贴进 serverNames）\n")
 	}
+	return nil
 }
 
 func passText(pass bool) string {
 	if pass {
-		return "[green]通过[-]"
+		return "通过"
 	}
-	return "[red]不通过[-]"
+	return "不通过"
 }
 
 func boolText(b bool) string {
@@ -275,13 +255,4 @@ func latencyText(h *model.Handshake) string {
 		return ""
 	}
 	return strconv.FormatInt(h.Latency.Milliseconds(), 10) + "ms"
-}
-
-func signalLevel(v *model.Verdict, name string) string {
-	for _, s := range v.Signals {
-		if s.Name == name {
-			return s.Level
-		}
-	}
-	return "-"
 }

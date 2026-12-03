@@ -2,246 +2,182 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"strconv"
+	"os"
+	"os/signal"
 	"strings"
 	"sync"
-
-	"github.com/gdamore/tcell/v2"
-	"github.com/rivo/tview"
+	"time"
 
 	"github.com/G1oow/Reality-ONE/internal/model"
 	"github.com/G1oow/Reality-ONE/internal/probe"
 	"github.com/G1oow/Reality-ONE/internal/scan"
-	"github.com/G1oow/Reality-ONE/internal/store"
 )
 
-// showRunForm 展示扫描/体检表单。
-func (a *App) showRunForm(mode runMode) {
-	targets := tview.NewTextArea().SetText("", false)
-	targets.SetBorder(true)
-	hint := "每行一个 IP / CIDR / 域名，支持 # 注释"
+// progressBucketPct 是进度输出的节流粒度：每 5% 打一行，避免并发事件刷屏。
+const progressBucketPct = 5
+
+// runForm 收集目标、预检规模，然后执行一次体检/扫描。
+func (a *App) runForm(mode runMode) error {
+	title, hint := "网段扫描", "每行一个 CIDR / IP / 域名，`#` 开头为注释；空行结束"
 	if mode == modeCheck {
-		targets.SetTitle(" 域名（每行一个） ")
-		hint = "每行一个域名，也可直接粘贴多个"
-	} else {
-		targets.SetTitle(" 目标网段 / IP ")
+		title, hint = "快速体检", "每行一个域名，一行多个用空格分隔；空行结束"
 	}
+	fmt.Fprintf(a.out, "\n== %s ==\n %s\n", title, hint)
+	fmt.Fprintf(a.out, " 当前参数：%s（要改参数请回菜单选 4）\n", a.paramsLine())
 
-	port := tview.NewInputField().SetLabel("端口        ").SetText(strconv.Itoa(a.cfg.Port)).SetFieldWidth(8)
-	conc := tview.NewInputField().SetLabel("并发        ").SetText(strconv.Itoa(a.cfg.Concurrency)).SetFieldWidth(8)
-	tmo := tview.NewInputField().SetLabel("超时(秒)    ").SetText(strconv.Itoa(a.cfg.TimeoutSec)).SetFieldWidth(8)
-	limit := tview.NewInputField().SetLabel("上限(单元)  ").SetText(strconv.Itoa(a.cfg.Limit)).SetFieldWidth(8)
-	signals := tview.NewCheckbox().SetLabel("采集软信号  ").SetChecked(a.cfg.Signals)
-
-	form := tview.NewForm().
-		AddFormItem(port).
-		AddFormItem(conc).
-		AddFormItem(tmo).
-		AddFormItem(limit).
-		AddFormItem(signals).
-		AddButton("开始", func() {
-			a.confirmRun(mode, targets.GetText(), port.GetText(), conc.GetText(), tmo.GetText(), limit.GetText(), signals.IsChecked())
-		}).
-		AddButton("返回", func() {
-			a.pages.SwitchToPage("menu")
-			a.app.SetFocus(a.pages)
-		})
-	form.SetBorder(true).SetTitle(" 参数 ")
-
-	help := tview.NewTextView().SetDynamicColors(true).
-		SetText("[gray]Tab 切换字段 · 方向键移动光标 · 开始后可按 Esc 取消[-]")
-
-	root := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(tview.NewTextView().SetDynamicColors(true).SetText(" "+hint), 1, 0, false).
-		AddItem(targets, 0, 1, true).
-		AddItem(form, 9, 0, false).
-		AddItem(help, 1, 0, false)
-
-	targets.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev.Key() == tcell.KeyEscape {
-			a.pages.SwitchToPage("menu")
-			a.app.SetFocus(a.pages)
-			return nil
+	var lines []string
+	for {
+		text, err := a.line("目标> ")
+		if err != nil {
+			return err
 		}
-		return ev
-	})
-
-	a.setPage("run", root)
-	a.app.SetFocus(targets)
-}
-
-// confirmRun 先算出预估规模，让用户确认再开跑。
-func (a *App) confirmRun(mode runMode, text, port, conc, tmo, limit string, signals bool) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		a.alert("没有目标", "请先填入至少一个 IP / CIDR / 域名。", nil)
-		return
+		text = strings.TrimSpace(text)
+		if text == "" {
+			break
+		}
+		if strings.HasPrefix(text, "#") {
+			continue
+		}
+		lines = append(lines, text)
 	}
-	specs, err := probe.ParseSpecs(text)
-	if err != nil && len(specs) == 0 {
-		a.alert("输入无法识别", err.Error(), nil)
-		return
+	input := strings.Join(lines, "\n")
+	if input == "" {
+		a.warn("请至少填一个目标（IP / CIDR / 域名）。")
+		return nil
 	}
+
+	specs, parseErr := probe.ParseSpecs(input)
+	if len(specs) == 0 {
+		if parseErr != nil {
+			a.warn("输入无法识别：%v", parseErr)
+		} else {
+			a.warn("输入里没有可用的目标。")
+		}
+		return nil
+	}
+	if parseErr != nil {
+		a.warn("部分输入被忽略：%v", parseErr)
+	}
+
 	size := probe.TotalSize(specs)
 	domains := len(probe.Domains(specs))
-	msg := fmt.Sprintf("目标 %d 项，预估 %d 个扫描单元（域名 %d 个）。\n\n开始？", len(specs), size, domains)
+	fmt.Fprintf(a.out, "\n 目标 %d 项，预估 %d 个扫描单元（域名 %d 个）。\n", len(specs), size, domains)
+
 	if size > uint64(a.cfg.Limit) {
-		msg = fmt.Sprintf("预估 %d 个单元，超过上限 %d。\n\n建议缩小范围，或先在设置里调大上限。\n仍要继续？", size, a.cfg.Limit)
-	}
-
-	m := tview.NewModal().SetText(msg).
-		AddButtons([]string{"开始", "取消"}).
-		SetDoneFunc(func(idx int, _ string) {
-			a.pages.RemovePage("modal")
-			if idx != 0 {
-				a.pages.SwitchToPage("run")
-				return
-			}
-			a.startRun(mode, text, port, conc, tmo, limit, signals)
-		})
-	m.SetTitle(" 确认 ").SetBorder(true)
-	a.pages.RemovePage("modal")
-	a.pages.AddPage("modal", centered(m, 72, 14), true, true)
-	a.app.SetFocus(m)
-}
-
-// startRun 在后台跑扫描，并把事件回流到界面。
-func (a *App) startRun(mode runMode, text, port, conc, tmo, limit string, signals bool) {
-	cfg := a.cfg
-	cfg.Port = atoiOr(port, cfg.Port)
-	cfg.Concurrency = atoiOr(conc, cfg.Concurrency)
-	cfg.TimeoutSec = atoiOr(tmo, cfg.TimeoutSec)
-	cfg.Limit = atoiOr(limit, cfg.Limit)
-	cfg.Signals = signals
-	a.cfg = cfg
-
-	view := tview.NewTextView().SetDynamicColors(true).SetScrollable(true)
-	view.SetBorder(true).SetTitle(" 进度 ")
-	view.SetText("[gray]正在准备…[-]")
-	view.SetInputCapture(func(ev *tcell.EventKey) *tcell.EventKey {
-		if ev.Key() == tcell.KeyEscape {
-			if a.cancel != nil {
-				a.cancel()
-			}
+		fmt.Fprintf(a.out, " 警告：预估 %d 个单元超过上限 %d，扫描会直接拒绝执行。\n", size, a.cfg.Limit)
+		ans, err := a.line(" 输入 yes 继续，直接回车取消: ")
+		if err != nil {
+			return err
+		}
+		if strings.ToLower(strings.TrimSpace(ans)) != "yes" {
+			fmt.Fprintln(a.out, " 已取消。")
 			return nil
 		}
-		return ev
-	})
-	help := tview.NewTextView().SetDynamicColors(true).SetText("[gray]Esc 取消本次任务[-]")
-	root := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(view, 0, 1, true).
-		AddItem(help, 1, 0, false)
-	a.setPage("progress", root)
-	a.app.SetFocus(view)
+	} else {
+		ok, err := a.confirm(" 开始？", true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fmt.Fprintln(a.out, " 已取消。")
+			return nil
+		}
+	}
+	return a.execute(input)
+}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	a.cancel = cancel
+// execute 在后台跑扫描，把事件按行式输出回流到终端。
+func (a *App) execute(input string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 
 	var (
-		mu    sync.Mutex
-		lines []string
-		done  int
-		total int
-		pass  int
-		fail  int
+		mu         sync.Mutex
+		total      int
+		done       int
+		lastBucket = -1
 	)
 
-	render := func() {
-		var sb strings.Builder
-		bar := progressBar(done, total, 40)
-		fmt.Fprintf(&sb, "%s  %d/%d\n\n", bar, done, total)
-		fmt.Fprintf(&sb, "[green]通过 %d[-]   [red]不通过 %d[-]\n\n", pass, fail)
-		sb.WriteString("[gray]最近动态[-]\n")
-		start := 0
-		if len(lines) > 12 {
-			start = len(lines) - 12
+	// 进度节流：与 cli 一致，每 5% 一行；通过的候选另有一行即时输出。
+	printProgress := func() {
+		if total <= 0 || done <= 0 {
+			return
 		}
-		for _, l := range lines[start:] {
-			sb.WriteString(l)
-			sb.WriteByte('\n')
+		pct := done * 100 / total
+		if bucket := pct / progressBucketPct; bucket != lastBucket {
+			lastBucket = bucket
+			fmt.Fprintf(a.errOut, "[%3d%%] %d/%d\n", pct, done, total)
 		}
-		view.SetText(sb.String())
 	}
 
-	opts := cfg.ScanOptions()
-	go func() {
-		report, err := scan.Run(ctx, text, opts, func(ev scan.Event) {
-			mu.Lock()
-			switch ev.Kind {
-			case scan.EventPlan:
-				total = ev.Total
-			case scan.EventProgress:
-				done = ev.Done
-				if ev.Note != "" {
-					lines = append(lines, "[gray]"+tview.Escape(ev.Note)+"[-]")
-				}
-			case scan.EventNote:
-				lines = append(lines, "[yellow]"+tview.Escape(ev.Note)+"[-]")
-			case scan.EventVerdict:
-				if ev.Verdict != nil {
-					if ev.Verdict.Pass {
-						pass++
-					} else {
-						fail++
-					}
-					lines = append(lines, verdictLine(ev.Verdict))
-				}
+	// emit 会被多个 worker 并发调用，这里整段加锁，保证输出不交错。
+	emit := func(ev scan.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch ev.Kind {
+		case scan.EventPlan:
+			total = ev.Total
+			fmt.Fprintf(a.errOut, "开始：共 %d 个工作单元（Ctrl-C 取消本次任务）\n", total)
+		case scan.EventNote:
+			fmt.Fprintf(a.errOut, "%s\n", ev.Note)
+		case scan.EventProgress:
+			done = ev.Done
+			if ev.Note != "" {
+				fmt.Fprintf(a.errOut, "%s\n", ev.Note)
 			}
-			mu.Unlock()
-			a.app.QueueUpdateDraw(render)
-		})
-		a.app.QueueUpdateDraw(func() {
-			a.finishRun(report, err)
-		})
-	}()
-}
+			printProgress()
+		case scan.EventVerdict:
+			if ev.Verdict == nil {
+				return
+			}
+			if ev.Done > done {
+				done = ev.Done
+			}
+			if ev.Verdict.Pass {
+				fmt.Fprintf(a.out, " OK  %s (%s) %s\n",
+					ev.Verdict.Candidate.Domain, ev.Verdict.Candidate.IP, ev.Verdict.Grade)
+			}
+			printProgress()
+		}
+	}
 
-func (a *App) finishRun(report *model.Report, err error) {
-	a.cancel = nil
+	report, runErr := a.scanFn(ctx, input, a.cfg.ScanOptions(), emit)
+
+	if report != nil {
+		a.report = report
+		if saveErr := a.saveSnap(report); saveErr != nil {
+			a.warn("快照未保存：%v", saveErr)
+		}
+	}
+
+	if runErr != nil {
+		if errors.Is(runErr, context.Canceled) {
+			a.warn("已取消，保留已有结论。")
+		} else {
+			a.warn("任务未完成：%v", runErr)
+		}
+	}
+	if report == nil || len(report.Verdicts) == 0 {
+		return nil
+	}
+
+	fmt.Fprintf(a.out, "\n %s\n", summaryLine(report))
+	ans, err := a.line(" 回车查看候选池（q 回菜单）: ")
 	if err != nil {
-		if ctxErr := err; ctxErr != nil && report != nil {
-			a.report = report
-			a.updateStatus()
-		}
-		a.alert("任务未完成", err.Error(), nil)
-		if report != nil && len(report.Verdicts) > 0 {
-			a.showResults()
-		}
-		return
+		return err
 	}
-	a.report = report
-	if serr := store.Save(report); serr != nil {
-		a.alert("快照未保存", serr.Error(), nil)
-	} else {
-		a.updateStatus()
-		a.showResults()
+	if strings.ToLower(strings.TrimSpace(ans)) == "q" {
+		return nil
 	}
+	return a.showPool()
 }
 
-func verdictLine(v *model.Verdict) string {
-	if v.Pass {
-		return fmt.Sprintf("[green]✔ %s[-] (%s / %s)", tview.Escape(v.Candidate.Domain), v.Candidate.IP, v.Grade)
-	}
-	return fmt.Sprintf("[red]✘ %s[-] (%s) %s", tview.Escape(v.Candidate.Domain), v.Candidate.IP,
-		tview.Escape(strings.Join(v.FailedGates(), "/")))
-}
-
-func progressBar(done, total, width int) string {
-	if total <= 0 {
-		return "[gray]" + strings.Repeat("░", width) + "[-]"
-	}
-	if done > total {
-		done = total
-	}
-	fill := done * width / total
-	return "[green]" + strings.Repeat("█", fill) + "[-][gray]" + strings.Repeat("░", width-fill) + "[-]"
-}
-
-func atoiOr(s string, fallback int) int {
-	n, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil || n <= 0 {
-		return fallback
-	}
-	return n
+// summaryLine 是一行统计摘要，候选池头部复用同一口径。
+func summaryLine(r *model.Report) string {
+	s := scan.StatsOf(r)
+	return fmt.Sprintf("共 %d 条：通过 %d，不通过 %d（A %d / B %d / C %d / D %d）耗时 %s",
+		s.Total, s.Passed, s.Failed, s.GradeA, s.GradeB, s.GradeC, s.GradeD,
+		r.Finished.Sub(r.Started).Round(time.Millisecond))
 }
