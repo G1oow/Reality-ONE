@@ -181,42 +181,28 @@ func runScan(args []string, stdout, stderr io.Writer) int {
 }
 
 func printTable(w io.Writer, r *model.Report) {
-	stats := scan.StatsOf(r)
-	fmt.Fprintf(w, "共 %d 条：通过 %d，不通过 %d（A %d / B %d / C %d / D %d）耗时 %s\n\n",
-		stats.Total, stats.Passed, stats.Failed, stats.GradeA, stats.GradeB, stats.GradeC, stats.GradeD,
-		r.Finished.Sub(r.Started).Round(1e6))
-
-	headers := []string{"判定", "域名", "IP", "握手时间", "证书时间", "CDN", "热门", "推荐", "页面状态", "失败门槛"}
-	opt := view.Options{Signals: !r.Params.NoSignal}
-	now := time.Now()
-	rows := make([][]string, 0, len(r.Verdicts))
-	for _, v := range r.Verdicts {
-		m := view.Measure(v, opt, now)
-		pass := "不通过"
-		if v.Pass {
-			pass = "通过"
-		}
-		rows = append(rows, []string{
-			pass, v.Candidate.Domain, v.Candidate.IP,
-			m.HandshakeText(), m.CertText(), m.CDNText(), m.HotText(), m.StarText(), m.PageText(),
-			strings.Join(v.FailedGates(), "/"),
-		})
+	opt := view.Options{Signals: !r.Params.NoSignal, Color: isTerminalWriter(w)}
+	if r.Kind == "check" {
+		view.RenderCheckResult(w, r, opt, time.Now())
+		return
 	}
+	view.RenderBatchReport(w, r, opt, time.Now())
+}
 
-	// 表格口径与面板一致：同一套边框、对齐与显示宽度计算。
-	aligns := []view.Align{
-		view.AlignCenter, // 判定
-		view.AlignLeft,   // 域名
-		view.AlignLeft,   // IP
-		view.AlignCenter, // 握手时间
-		view.AlignCenter, // 证书时间
-		view.AlignCenter, // CDN
-		view.AlignCenter, // 热门
-		view.AlignCenter, // 推荐
-		view.AlignCenter, // 页面状态
-		view.AlignLeft,   // 失败门槛
+// isTerminalWriter 判断 stdout 是否交互终端，决定是否输出 ANSI 颜色。
+func isTerminalWriter(w io.Writer) bool {
+	if strings.EqualFold(os.Getenv("TERM"), "dumb") {
+		return false
 	}
-	view.RenderTable(w, headers, aligns, rows)
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }
 
 func optional(v int) *int {

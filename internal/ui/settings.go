@@ -7,8 +7,9 @@ import (
 
 // showSettings 逐项问参数，回车保留当前值，最后确认保存。
 func (a *App) showSettings() error {
-	fmt.Fprint(a.out, "\n== 设置 ==\n 逐项输入，直接回车保留当前值。\n")
-
+	a.screen.Clear()
+	fmt.Fprint(a.out, a.headingLine("设置"))
+	fmt.Fprint(a.out, a.dim(" 回车保留当前值。\n"))
 	next := a.cfg
 	var err error
 	if next.Port, err = a.askInt(" 端口", next.Port, 1, 65535); err != nil {

@@ -21,8 +21,10 @@ func installRelease(ctx context.Context, c *update.Client, rel update.Release) (
 
 // showUpdate 检查最新版本并在确认后自更新。
 func (a *App) showUpdate() error {
-	fmt.Fprintf(a.out, "\n== 更新 ==\n 当前版本 %s\n", Version)
-	fmt.Fprint(a.out, " 正在查询最新 release ...\n")
+	a.screen.Clear()
+	fmt.Fprint(a.out, a.headingLine("更新"))
+	fmt.Fprintf(a.out, " 当前版本 %s\n", Version)
+	fmt.Fprint(a.out, a.dim(" 正在查询最新 release ...\n"))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

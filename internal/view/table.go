@@ -27,12 +27,21 @@ const (
 	boxPadding    = " "
 )
 
+// CellStyle 在单元格完成对齐后套用样式；row 为 -1 表示表头。
+type CellStyle func(row, col int, text string) string
+
 // RenderTable 输出一张带边框的文本表，排版与 go-pretty 的 StyleDefault
 // 加 SeparateRows 的效果一致：每行之后都有一条分隔线。
 //
 // 对齐与列宽按显示宽度计算（CJK 与全角字符占 2 列），所以中英混排也不会错位。
 // 不输出任何颜色控制序列，重定向到文件或走管道都能直接读。
 func RenderTable(w io.Writer, headers []string, aligns []Align, rows [][]string) {
+	RenderTableStyled(w, headers, aligns, rows, nil)
+}
+
+// RenderTableStyled 与 RenderTable 相同，但允许按单元格套用样式。
+// 样式只包裹对齐后的文本，不参与列宽计算，因此加粗/颜色不会破坏对齐。
+func RenderTableStyled(w io.Writer, headers []string, aligns []Align, rows [][]string, style CellStyle) {
 	widths := make([]int, len(headers))
 	for i, h := range headers {
 		widths[i] = Width(h)
@@ -49,7 +58,7 @@ func RenderTable(w io.Writer, headers []string, aligns []Align, rows [][]string)
 	}
 
 	rule := separator(widths)
-	writeLine := func(cells []string) {
+	writeLine := func(cells []string, row int) {
 		var sb strings.Builder
 		sb.WriteString(boxVertical)
 		for i := range widths {
@@ -57,8 +66,12 @@ func RenderTable(w io.Writer, headers []string, aligns []Align, rows [][]string)
 			if i < len(cells) {
 				cell = cells[i]
 			}
+			text := alignText(cell, widths[i], alignAt(aligns, i))
+			if style != nil {
+				text = style(row, i, text)
+			}
 			sb.WriteString(boxPadding)
-			sb.WriteString(alignText(cell, widths[i], alignAt(aligns, i)))
+			sb.WriteString(text)
 			sb.WriteString(boxPadding)
 			sb.WriteString(boxVertical)
 		}
@@ -66,10 +79,10 @@ func RenderTable(w io.Writer, headers []string, aligns []Align, rows [][]string)
 	}
 
 	fmt.Fprintln(w, rule)
-	writeLine(headers)
+	writeLine(headers, -1)
 	fmt.Fprintln(w, rule)
-	for _, row := range rows {
-		writeLine(row)
+	for i, row := range rows {
+		writeLine(row, i)
 		fmt.Fprintln(w, rule)
 	}
 }

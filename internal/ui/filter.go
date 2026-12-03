@@ -12,8 +12,9 @@ import (
 //
 // 这里只改展示层的筛选，不动报告本身：导出始终写完整报告。
 func (a *App) editFilter(f *view.Filter) error {
-	fmt.Fprint(a.out, "\n== 筛选 ==\n 每项回车保留当前值；筛选只影响列表显示，不影响导出。\n")
-
+	a.screen.Clear()
+	fmt.Fprint(a.out, a.headingLine("筛选"))
+	fmt.Fprint(a.out, a.dim(" 回车保留当前值；只影响显示，不影响导出。\n"))
 	stars, err := a.askInt(" 推荐最低星数（0-5，0 不限）", f.MinStars, 0, 5)
 	if err != nil {
 		return err

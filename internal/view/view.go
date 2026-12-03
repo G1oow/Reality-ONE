@@ -29,6 +29,7 @@ const (
 // 「未测」而不是「无」，避免把没测当成没检出。
 type Options struct {
 	Signals bool
+	Color   bool
 }
 
 // Metrics 是一行结果的六个展示维度。

@@ -20,7 +20,7 @@ import (
 )
 
 // Version 是面板版本号。
-const Version = "0.4.2"
+const Version = "0.5.0"
 
 // scanFn 与 scan.Run 同签名，抽成字段便于离线测试注入。
 type scanFn func(ctx context.Context, input string, opt scan.Options, emit func(scan.Event)) (*model.Report, error)
@@ -36,6 +36,7 @@ type App struct {
 	in     *bufio.Reader
 	out    io.Writer
 	errOut io.Writer
+	screen *screen
 
 	scanFn      scanFn
 	onetestFn   onetestFn
@@ -60,6 +61,7 @@ func New(cfg config.Config, in io.Reader, out, errOut io.Writer) *App {
 		in:              bufio.NewReader(in),
 		out:             out,
 		errOut:          errOut,
+		screen:          newScreen(out),
 		scanFn:          scan.Run,
 		onetestFn:       onetest.Run,
 		onetestDeps:     onetest.Default(),
@@ -77,6 +79,8 @@ func New(cfg config.Config, in io.Reader, out, errOut io.Writer) *App {
 
 // Run 进入菜单主循环。输入流结束（EOF）视为正常退出。
 func (a *App) Run() error {
+	a.screen.Enter()
+	defer a.screen.Leave()
 	a.maybeLoadSnapshot()
 	for {
 		if err := a.menuOnce(); err != nil {
@@ -90,6 +94,7 @@ func (a *App) Run() error {
 
 // menuOnce 画一次菜单并处理一个选择。
 func (a *App) menuOnce() error {
+	a.screen.Clear()
 	a.printMenu()
 	choice, err := a.line("选择 [1-5/q]: ")
 	if err != nil {
@@ -121,14 +126,14 @@ const (
 )
 
 func (a *App) printMenu() {
-	fmt.Fprintf(a.out, "\n%s\n Reality-ONE %s · Reality 伪装域名查询面板\n%s\n", rule, Version, rule)
-	fmt.Fprint(a.out, " 1) 一键测试    识别出口 IP / ASN / 地区 → 生成候选池 → 批量扫描 → 给出最佳域名\n")
-	fmt.Fprint(a.out, " 2) 快速体检    输入一个域名，直接判定能不能当伪装域名\n")
-	fmt.Fprint(a.out, " 3) 候选池      查看本次结果、逐条详情与导出\n")
-	fmt.Fprint(a.out, " 4) 更新        检查并安装新版本\n")
-	fmt.Fprint(a.out, " 5) 设置        端口 / 并发 / 超时 / 上限 / 软信号\n")
-	fmt.Fprint(a.out, " q) 退出\n")
-	fmt.Fprintf(a.out, "%s\n %s\n", thin, a.statusLine())
+	fmt.Fprintf(a.out, "\n%s\n%s\n%s\n", a.dim(rule), a.title(fmt.Sprintf(" Reality-ONE %s · Reality 伪装域名查询面板", Version)), a.dim(rule))
+	fmt.Fprintf(a.out, " %s    自动找可用域名\n", a.accent("1) 一键测试"))
+	fmt.Fprintf(a.out, " %s    单域名可用性检查\n", a.accent("2) 快速体检"))
+	fmt.Fprintf(a.out, " %s      查看全部结果与导出\n", a.accent("3) 候选池"))
+	fmt.Fprintf(a.out, " %s        安装新版本\n", a.accent("4) 更新"))
+	fmt.Fprintf(a.out, " %s        扫描参数（端口 / 并发 / 超时）\n", a.accent("5) 设置"))
+	fmt.Fprintf(a.out, " %s\n", a.dim("q) 退出"))
+	fmt.Fprintf(a.out, "%s\n %s\n", a.dim(thin), a.dim(a.statusLine()))
 }
 
 func (a *App) paramsLine() string {
@@ -225,6 +230,7 @@ func (a *App) warn(format string, args ...any) {
 
 // maybeLoadSnapshot 启动时发现上次结果就问一句要不要载入。
 func (a *App) maybeLoadSnapshot() {
+	a.screen.Clear()
 	if a.peekSnap == nil {
 		return
 	}
