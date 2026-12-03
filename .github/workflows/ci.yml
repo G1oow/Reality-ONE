@@ -11,21 +11,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: gofmt
-        run: |
-          out=$(gofmt -l ./cmd ./internal)
-          if [ -n "$out" ]; then echo "以下文件未格式化:"; echo "$out"; exit 1; fi
-      - name: vet
-        run: go vet ./...
-      - name: test
-        run: go test ./...
+    uses: ./.github/workflows/test.yml
 
   build:
     runs-on: ubuntu-latest
