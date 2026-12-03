@@ -285,22 +285,29 @@ func usableDomains(in []string) []string {
 	return out
 }
 
+// gradeOrder 把推荐度映射成排序权重，A 最优先。
+func gradeOrder(g string) int {
+	switch g {
+	case "A":
+		return 0
+	case "B":
+		return 1
+	case "C":
+		return 2
+	case "D":
+		return 3
+	default:
+		return 4
+	}
+}
+
+// Rank 把判定结论按界面口径排序：通过者在前，再按推荐度、分数、域名、IP。
+func Rank(verdicts []model.Verdict) []model.Verdict {
+	return rank(verdicts)
+}
+
 // rank 让通过者排在前面，再按推荐度、分数、域名字典序排列。
 func rank(verdicts []model.Verdict) []model.Verdict {
-	gradeOrder := func(g string) int {
-		switch g {
-		case "A":
-			return 0
-		case "B":
-			return 1
-		case "C":
-			return 2
-		case "D":
-			return 3
-		default:
-			return 4
-		}
-	}
 	sort.SliceStable(verdicts, func(i, j int) bool {
 		a, b := verdicts[i], verdicts[j]
 		if a.Pass != b.Pass {
@@ -318,6 +325,52 @@ func rank(verdicts []model.Verdict) []model.Verdict {
 		return a.Candidate.IP < b.Candidate.IP
 	})
 	return verdicts
+}
+
+// Best 返回通过硬门槛的候选里推荐度最高的那一条。
+//
+// 比较次序与 rank 一致（推荐度 → 分数 → 域名字典序），最后再用握手延迟兜底：
+// 同域名同分数时，延迟低的更适合当伪装域名。
+func Best(r *model.Report) (model.Verdict, bool) {
+	if r == nil {
+		return model.Verdict{}, false
+	}
+	best := model.Verdict{}
+	found := false
+	for _, v := range r.Verdicts {
+		if !v.Pass {
+			continue
+		}
+		if !found || betterVerdict(v, best) {
+			best, found = v, true
+		}
+	}
+	return best, found
+}
+
+// betterVerdict 判断 a 是否优于 b，口径与 rank 的排序键一致。
+func betterVerdict(a, b model.Verdict) bool {
+	if ga, gb := gradeOrder(a.Grade), gradeOrder(b.Grade); ga != gb {
+		return ga < gb
+	}
+	if a.Score != b.Score {
+		return a.Score < b.Score
+	}
+	if la, lb := latencyOf(a), latencyOf(b); la != lb {
+		return la < lb
+	}
+	if a.Candidate.Domain != b.Candidate.Domain {
+		return a.Candidate.Domain < b.Candidate.Domain
+	}
+	return a.Candidate.IP < b.Candidate.IP
+}
+
+// latencyOf 取同站校验的握手延迟；没有握手记录时视为最慢，排在后面。
+func latencyOf(v model.Verdict) time.Duration {
+	if v.Candidate.SameSite == nil {
+		return time.Duration(1<<62 - 1)
+	}
+	return v.Candidate.SameSite.Latency
 }
 
 // StatsOf 汇总一份报告的统计。

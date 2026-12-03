@@ -34,3 +34,20 @@ func GradeOf(score int, pass bool) string {
 		return "D"
 	}
 }
+
+// Stars 把推荐度映射成星数，只用于展示：A=5、B=4、C=3、D=2，未通过为 0。
+// 它不参与判定，也不改变分数与等级口径。
+func Stars(grade string) int {
+	switch grade {
+	case "A":
+		return 5
+	case "B":
+		return 4
+	case "C":
+		return 3
+	case "D":
+		return 2
+	default:
+		return 0
+	}
+}

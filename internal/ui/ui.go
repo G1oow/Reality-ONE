@@ -13,23 +13,20 @@ import (
 
 	"github.com/G1oow/Reality-ONE/internal/config"
 	"github.com/G1oow/Reality-ONE/internal/model"
+	"github.com/G1oow/Reality-ONE/internal/onetest"
 	"github.com/G1oow/Reality-ONE/internal/scan"
 	"github.com/G1oow/Reality-ONE/internal/store"
+	"github.com/G1oow/Reality-ONE/internal/update"
 )
 
 // Version 是面板版本号。
-const Version = "0.2.0"
-
-// runMode 决定运行表单的标题与输入提示。
-type runMode int
-
-const (
-	modeScan  runMode = iota // 网段扫描
-	modeCheck                // 快速体检
-)
+const Version = "0.3.0"
 
 // scanFn 与 scan.Run 同签名，抽成字段便于离线测试注入。
 type scanFn func(ctx context.Context, input string, opt scan.Options, emit func(scan.Event)) (*model.Report, error)
+
+// onetestFn 与 onetest.Run 同签名，抽成字段便于离线测试注入。
+type onetestFn func(ctx context.Context, opt scan.Options, deps onetest.Deps, emit func(scan.Event)) (onetest.Result, error)
 
 // App 持有整个面板的状态。
 type App struct {
@@ -40,29 +37,41 @@ type App struct {
 	out    io.Writer
 	errOut io.Writer
 
-	scanFn   scanFn
-	saveCfg  func(config.Config) error
-	cfgPath  func() (string, error)
-	saveSnap func(*model.Report) error
-	loadSnap func() (*model.Report, error)
-	peekSnap func() (store.Summary, error)
-	dropSnap func() error
+	scanFn      scanFn
+	onetestFn   onetestFn
+	onetestDeps onetest.Deps
+	saveCfg     func(config.Config) error
+	cfgPath     func() (string, error)
+	saveSnap    func(*model.Report) error
+	loadSnap    func() (*model.Report, error)
+	peekSnap    func() (store.Summary, error)
+	dropSnap    func() error
+
+	checkUpdateFn   func(context.Context) (update.Release, error)
+	installUpdateFn func(context.Context, update.Release) (string, error)
+	execPath        func() (string, error)
 }
 
 // New 构造面板；屏幕与输入流由调用方决定，便于管道与测试。
 func New(cfg config.Config, in io.Reader, out, errOut io.Writer) *App {
+	upd := update.New()
 	return &App{
-		cfg:      cfg,
-		in:       bufio.NewReader(in),
-		out:      out,
-		errOut:   errOut,
-		scanFn:   scan.Run,
-		saveCfg:  func(c config.Config) error { return c.Save() },
-		cfgPath:  config.Path,
-		saveSnap: store.Save,
-		loadSnap: store.Load,
-		peekSnap: store.Peek,
-		dropSnap: store.Remove,
+		cfg:             cfg,
+		in:              bufio.NewReader(in),
+		out:             out,
+		errOut:          errOut,
+		scanFn:          scan.Run,
+		onetestFn:       onetest.Run,
+		onetestDeps:     onetest.Default(),
+		saveCfg:         func(c config.Config) error { return c.Save() },
+		cfgPath:         config.Path,
+		saveSnap:        store.Save,
+		loadSnap:        store.Load,
+		peekSnap:        store.Peek,
+		dropSnap:        store.Remove,
+		checkUpdateFn:   upd.Latest,
+		installUpdateFn: func(ctx context.Context, rel update.Release) (string, error) { return installRelease(ctx, upd, rel) },
+		execPath:        update.Executable,
 	}
 }
 
@@ -82,7 +91,7 @@ func (a *App) Run() error {
 // menuOnce 画一次菜单并处理一个选择。
 func (a *App) menuOnce() error {
 	a.printMenu()
-	choice, err := a.line("选择 [1-5/q]: ")
+	choice, err := a.line("选择 [1-6/q]: ")
 	if err != nil {
 		return err
 	}
@@ -90,14 +99,16 @@ func (a *App) menuOnce() error {
 	case "", "m", "menu":
 		return nil
 	case "1":
-		return a.runForm(modeCheck)
+		return a.runCheck()
 	case "2":
-		return a.runForm(modeScan)
+		return a.runOneTest()
 	case "3":
 		return a.showPool()
 	case "4":
-		return a.showSettings()
+		return a.showUpdate()
 	case "5":
+		return a.showSettings()
+	case "6":
 		return a.showAbout()
 	case "q", "quit", "exit", "0":
 		return io.EOF
@@ -113,11 +124,12 @@ const (
 
 func (a *App) printMenu() {
 	fmt.Fprintf(a.out, "\n%s\n Reality-ONE %s · Reality 伪装域名查询面板\n%s\n", rule, Version, rule)
-	fmt.Fprint(a.out, " 1) 快速体检    输入域名，直接判定能不能当伪装域名\n")
-	fmt.Fprint(a.out, " 2) 网段扫描    输入 CIDR / IP，扫出默认证书里的候选并逐个回连校验\n")
+	fmt.Fprint(a.out, " 1) 快速体检    输入一个域名，直接判定能不能当伪装域名\n")
+	fmt.Fprint(a.out, " 2) 一键测试    识别出口 IP / ASN / 地区 → 生成候选池 → 批量扫描 → 给出最佳域名\n")
 	fmt.Fprint(a.out, " 3) 候选池      查看本次结果、逐条详情与导出\n")
-	fmt.Fprint(a.out, " 4) 设置        端口 / 并发 / 超时 / 上限 / 软信号\n")
-	fmt.Fprint(a.out, " 5) 关于        版本、判定口径与许可\n")
+	fmt.Fprint(a.out, " 4) 更新        检查并安装新版本\n")
+	fmt.Fprint(a.out, " 5) 设置        端口 / 并发 / 超时 / 上限 / 软信号\n")
+	fmt.Fprint(a.out, " 6) 关于        版本、判定口径与许可\n")
 	fmt.Fprint(a.out, " q) 退出\n")
 	fmt.Fprintf(a.out, "%s\n %s\n", thin, a.statusLine())
 }
@@ -138,9 +150,11 @@ func (a *App) statusLine() string {
 func kindText(kind string) string {
 	switch kind {
 	case "scan":
-		return "网段扫描"
+		return "批量扫描"
 	case "check":
 		return "快速体检"
+	case onetest.Kind:
+		return "一键测试"
 	case "":
 		return "未知"
 	}
@@ -214,14 +228,17 @@ func (a *App) warn(format string, args ...any) {
 
 func (a *App) showAbout() error {
 	fmt.Fprintf(a.out, "\n%s\n Reality-ONE %s\n%s\n\n", rule, Version, rule)
-	fmt.Fprint(a.out, `一个跑在 VPS 上的行式菜单面板：扫描网段找出候选域名，
-判定哪些能当 Reality 的伪装域名。
+	fmt.Fprint(a.out, `一个跑在 VPS 上的行式菜单面板：单域名体检、按出口 ASN 一键批量测试，
+再给出可用的 Reality 伪装域名与最高推荐。
 
 硬门槛（缺一即不可用）
   可达 · TLS 1.3 · ALPN h2 · 证书链可信 · 同站校验 · X25519
 
 软信号（只影响推荐度，不否决）
   CDN · 热门站 · 握手延迟 · 页面状态码 · 重定向
+
+推荐度与星级
+  A ★★★★★ · B ★★★★ · C ★★★ · D ★★（星级只是展示，不改变判定口径）
 
 策略参考
   XTLS/RealiTLScanner（MPL-2.0）与 V2RaySSR/RealityChecker 的探测/判定思路；

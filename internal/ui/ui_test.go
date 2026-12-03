@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,20 +12,25 @@ import (
 	"time"
 
 	"github.com/G1oow/Reality-ONE/internal/config"
+	"github.com/G1oow/Reality-ONE/internal/egress"
 	"github.com/G1oow/Reality-ONE/internal/model"
+	"github.com/G1oow/Reality-ONE/internal/onetest"
 	"github.com/G1oow/Reality-ONE/internal/scan"
 	"github.com/G1oow/Reality-ONE/internal/store"
+	"github.com/G1oow/Reality-ONE/internal/update"
 )
 
 // harness 用 strings.Reader 喂输入、bytes.Buffer 收输出，并把所有外部副作用换成桩，
-// 因此整套面板测试离线、不碰真实配置目录与快照。
+// 因此整套面板测试离线、不碰真实配置目录、快照、网络与二进制。
 type harness struct {
-	app       *App
-	out       *bytes.Buffer
-	errOut    *bytes.Buffer
-	scanCalls int
-	savedSnap *model.Report
-	savedCfg  *config.Config
+	app         *App
+	out         *bytes.Buffer
+	errOut      *bytes.Buffer
+	scanCalls   int
+	scanInputs  []string
+	onetestRuns int
+	savedSnap   *model.Report
+	savedCfg    *config.Config
 }
 
 // newHarness 构造一个面板测试环境；report 非 nil 时直接预置成当前结果（相当于刚跑完一次）。
@@ -42,6 +48,7 @@ func newHarness(t *testing.T, cfg config.Config, input string, report *model.Rep
 	a.cfgPath = func() (string, error) { return "/tmp/reality-one/config.json", nil }
 	a.scanFn = func(ctx context.Context, input string, opt scan.Options, emit func(scan.Event)) (*model.Report, error) {
 		h.scanCalls++
+		h.scanInputs = append(h.scanInputs, input)
 		rep := sampleReport()
 		// 按真实 scan.Run 的事件流发一遍，覆盖进度与「通过即打一行」的输出路径。
 		emit(scan.Event{Kind: scan.EventPlan, Total: len(rep.Verdicts)})
@@ -55,6 +62,26 @@ func newHarness(t *testing.T, cfg config.Config, input string, report *model.Rep
 		}
 		return rep, nil
 	}
+	a.onetestFn = func(ctx context.Context, opt scan.Options, deps onetest.Deps, emit func(scan.Event)) (onetest.Result, error) {
+		h.onetestRuns++
+		rep := sampleOneTestReport()
+		emit(scan.Event{Kind: scan.EventNote, Note: "出口画像：出口 IP 203.0.113.7 · AS64500"})
+		for i := range rep.Verdicts {
+			emit(scan.Event{Kind: scan.EventVerdict, Done: i + 1, Total: len(rep.Verdicts), Verdict: &rep.Verdicts[i]})
+		}
+		return onetest.Result{
+			Info:   egress.Info{IP: "203.0.113.7", ASN: "AS64500", Country: "SG"},
+			Report: rep,
+			Notes:  []string{"ASN 候选池已命中通过硬门槛的域名，不再回退地区"},
+		}, nil
+	}
+	a.checkUpdateFn = func(context.Context) (update.Release, error) {
+		return update.Release{Tag: "v9.9.9", URL: "https://example.test/rel"}, nil
+	}
+	a.installUpdateFn = func(context.Context, update.Release) (string, error) {
+		return "/usr/local/bin/reality-one", nil
+	}
+	a.execPath = func() (string, error) { return "/usr/local/bin/reality-one", nil }
 
 	h.app = a
 	return h
@@ -71,17 +98,17 @@ func (h *harness) run(t *testing.T) string {
 	return h.text()
 }
 
-func sampleReport() *model.Report {
-	hs := &model.Handshake{
+func sampleHandshake(domain string, latency time.Duration) *model.Handshake {
+	return &model.Handshake{
 		OK:      true,
-		SNI:     "example.test",
+		SNI:     domain,
 		Version: "TLS 1.3",
 		ALPN:    "h2",
 		Curve:   "X25519",
-		Latency: 42 * time.Millisecond,
+		Latency: latency,
 		Cert: &model.Cert{
-			CN:        "example.test",
-			SANs:      []string{"example.test", "www.example.test"},
+			CN:        domain,
+			SANs:      []string{domain, "www." + domain},
 			Issuer:    "CN=Reality-ONE Test CA",
 			NotBefore: time.Now().Add(-time.Hour),
 			NotAfter:  time.Now().Add(24 * time.Hour),
@@ -90,38 +117,54 @@ func sampleReport() *model.Report {
 			CoversSNI: true,
 		},
 	}
-	def := &model.Handshake{OK: true, Cert: &model.Cert{CN: "example.test", SHA256: "deadbeef"}}
+}
+
+func passVerdict(ip, domain, grade string, score int, latency time.Duration) model.Verdict {
+	hs := sampleHandshake(domain, latency)
+	return model.Verdict{
+		Candidate: model.Candidate{IP: ip, Port: 443, Domain: domain, SameSite: hs},
+		Gates: []model.Gate{
+			{Name: "可达", Pass: true, Detail: "42 ms"},
+			{Name: "TLS 1.3", Pass: true, Detail: "TLS 1.3"},
+			{Name: "ALPN h2", Pass: true, Detail: "h2"},
+			{Name: "证书链可信", Pass: true, Detail: "CN=Reality-ONE Test CA"},
+			{Name: "同站校验", Pass: true, Detail: "证书覆盖 " + domain},
+			{Name: "X25519", Pass: true, Detail: "握手成功 / X25519"},
+		},
+		Pass:  true,
+		Score: score,
+		Grade: grade,
+	}
+}
+
+func sampleReport() *model.Report {
+	bad := model.Verdict{
+		Candidate: model.Candidate{IP: "127.0.0.2", Port: 443, Domain: "bad.test", SameSite: &model.Handshake{OK: false, Err: "connection refused"}},
+		Gates:     []model.Gate{{Name: "可达", Pass: false, Detail: "connection refused"}},
+		Pass:      false,
+		Grade:     "-",
+	}
 	return &model.Report{
 		Version:  1,
-		Kind:     "scan",
-		Target:   "127.0.0.1",
+		Kind:     "check",
+		Target:   "example.test",
 		Started:  time.Now().Add(-2 * time.Second),
 		Finished: time.Now(),
+		Verdicts: []model.Verdict{passVerdict("127.0.0.1", "example.test", "A", 0, 42*time.Millisecond), bad},
+	}
+}
+
+// sampleOneTestReport 造一份一键测试报告：一条 A 级通过、一条不通过。
+func sampleOneTestReport() *model.Report {
+	return &model.Report{
+		Version:  1,
+		Kind:     onetest.Kind,
+		Target:   "出口 IP 203.0.113.7 · AS64500",
+		Started:  time.Now().Add(-3 * time.Second),
+		Finished: time.Now(),
 		Verdicts: []model.Verdict{
-			{
-				Candidate: model.Candidate{IP: "127.0.0.1", Port: 443, Domain: "example.test", SameSite: hs, Default: def},
-				Gates: []model.Gate{
-					{Name: "可达", Pass: true, Detail: "42 ms"},
-					{Name: "TLS 1.3", Pass: true, Detail: "TLS 1.3"},
-					{Name: "ALPN h2", Pass: true, Detail: "h2"},
-					{Name: "证书链可信", Pass: true, Detail: "CN=Reality-ONE Test CA"},
-					{Name: "同站校验", Pass: true, Detail: "证书覆盖 example.test"},
-					{Name: "X25519", Pass: true, Detail: "握手成功 / X25519"},
-				},
-				Signals: []model.Signal{
-					{Name: "CDN", Level: "-", Penalty: 0},
-					{Name: "延迟", Level: "-", Detail: "42 ms"},
-				},
-				Pass:  true,
-				Score: 0,
-				Grade: "A",
-			},
-			{
-				Candidate: model.Candidate{IP: "127.0.0.2", Port: 443, Domain: "bad.test", SameSite: &model.Handshake{OK: false, Err: "connection refused"}},
-				Gates:     []model.Gate{{Name: "可达", Pass: false, Detail: "connection refused"}},
-				Pass:      false,
-				Grade:     "-",
-			},
+			passVerdict("203.0.113.9", "best.test", "A", 0, 31*time.Millisecond),
+			passVerdict("203.0.113.10", "worse.test", "B", 40, 120*time.Millisecond),
 		},
 	}
 }
@@ -143,25 +186,28 @@ func manyVerdicts(n int) *model.Report {
 	}
 	return &model.Report{
 		Version:  1,
-		Kind:     "scan",
+		Kind:     "check",
 		Started:  time.Now().Add(-time.Second),
 		Finished: time.Now(),
 		Verdicts: vs,
 	}
 }
 
-func TestMenuShowsFiveEntriesAndStatus(t *testing.T) {
+func TestMenuShowsSixEntriesAndStatus(t *testing.T) {
 	h := newHarness(t, config.Default(), "q\n", nil)
 	text := h.run(t)
 
 	for _, want := range []string{
-		"1) 快速体检", "2) 网段扫描", "3) 候选池", "4) 设置", "5) 关于", "q) 退出",
+		"1) 快速体检", "2) 一键测试", "3) 候选池", "4) 更新", "5) 设置", "6) 关于", "q) 退出",
 		"端口 443", "并发 32", "超时 8s", "上限 4096", "软信号 开", "当前 无结果",
-		"选择 [1-5/q]",
+		"选择 [1-6/q]",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("菜单里应出现 %q，实际输出：\n%s", want, text)
 		}
+	}
+	if strings.Contains(text, "网段扫描") {
+		t.Fatalf("菜单不应再出现网段扫描：\n%s", text)
 	}
 }
 
@@ -172,7 +218,7 @@ func TestUnknownChoiceReprompts(t *testing.T) {
 	if !strings.Contains(text, `无法识别的选择 "9"`) {
 		t.Fatalf("应提示无法识别，实际输出：\n%s", text)
 	}
-	if got := strings.Count(text, "选择 [1-5/q]"); got != 2 {
+	if got := strings.Count(text, "选择 [1-6/q]"); got != 2 {
 		t.Fatalf("无法识别的输入应重画菜单（期望两次提示），实际 %d 次", got)
 	}
 }
@@ -181,18 +227,183 @@ func TestEOFExitsCleanly(t *testing.T) {
 	h := newHarness(t, config.Default(), "", nil)
 	text := h.run(t)
 
-	if got := strings.Count(text, "选择 [1-5/q]"); got != 1 {
+	if got := strings.Count(text, "选择 [1-6/q]"); got != 1 {
 		t.Fatalf("输入立刻结束时应只画一次菜单，实际 %d 次", got)
 	}
 }
 
 func TestAboutThenBack(t *testing.T) {
-	h := newHarness(t, config.Default(), "5\n\nq\n", nil)
+	h := newHarness(t, config.Default(), "6\n\nq\n", nil)
 	text := h.run(t)
 
-	for _, want := range []string{"硬门槛（缺一即不可用）", "软信号（只影响推荐度，不否决）", "许可 MIT", "回车返回菜单"} {
+	for _, want := range []string{
+		"硬门槛（缺一即不可用）", "软信号（只影响推荐度，不否决）",
+		"推荐度与星级", "A ★★★★★", "许可 MIT", "回车返回菜单",
+	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("关于页应出现 %q，实际输出：\n%s", want, text)
+		}
+	}
+}
+
+func TestCheckAcceptsSingleDomain(t *testing.T) {
+	h := newHarness(t, config.Default(), "1\nexample.test\n\n\n\nq\n", nil)
+	text := h.run(t)
+
+	if h.scanCalls != 1 {
+		t.Fatalf("单域名应触发一次扫描，实际 %d 次", h.scanCalls)
+	}
+	if len(h.scanInputs) != 1 || h.scanInputs[0] != "example.test" {
+		t.Fatalf("应把单个域名交给扫描，实际 %v", h.scanInputs)
+	}
+	for _, want := range []string{"== 快速体检 ==", "目标：example.test", "最高推荐：example.test"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("输出应出现 %q，实际：\n%s", want, text)
+		}
+	}
+}
+
+func TestCheckRejectsMultipleDomains(t *testing.T) {
+	h := newHarness(t, config.Default(), "1\nexample.test foo.test\nq\n", nil)
+	text := h.run(t)
+
+	if h.scanCalls != 0 {
+		t.Fatalf("多域名不应触发扫描，实际 %d 次", h.scanCalls)
+	}
+	if !strings.Contains(text, "快速体检只接受一个域名") {
+		t.Fatalf("应拒绝多域名，实际输出：\n%s", text)
+	}
+}
+
+func TestCheckRejectsIPAndCIDR(t *testing.T) {
+	for _, target := range []string{"192.0.2.1", "192.0.2.0/28"} {
+		h := newHarness(t, config.Default(), "1\n"+target+"\nq\n", nil)
+		text := h.run(t)
+
+		if h.scanCalls != 0 {
+			t.Fatalf("%s 不应触发扫描，实际 %d 次", target, h.scanCalls)
+		}
+		if !strings.Contains(text, "快速体检只接受域名") {
+			t.Fatalf("%s 应被拒绝，实际输出：\n%s", target, text)
+		}
+	}
+}
+
+func TestCheckRejectsEmptyInput(t *testing.T) {
+	h := newHarness(t, config.Default(), "1\n\nq\n", nil)
+	text := h.run(t)
+
+	if h.scanCalls != 0 {
+		t.Fatalf("空输入不应触发扫描，实际 %d 次", h.scanCalls)
+	}
+	if !strings.Contains(text, "请填一个域名") {
+		t.Fatalf("空输入应给出提示，实际输出：\n%s", text)
+	}
+}
+
+func TestOneTestShowsTopPickWithStars(t *testing.T) {
+	h := newHarness(t, config.Default(), "2\n\n\n\nq\n", nil)
+	text := h.run(t)
+
+	if h.onetestRuns != 1 {
+		t.Fatalf("一键测试应执行一次，实际 %d 次", h.onetestRuns)
+	}
+	for _, want := range []string{
+		"== 一键测试 ==",
+		"识别出口 IP / ASN / 地区",
+		"出口画像：",
+		"最高推荐：best.test",
+		"★★★★★",
+		"不再回退地区",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("一键测试输出应出现 %q，实际：\n%s", want, text)
+		}
+	}
+	if h.savedSnap == nil || h.savedSnap.Kind != onetest.Kind {
+		t.Fatalf("一键测试结果应保存快照，实际 %+v", h.savedSnap)
+	}
+}
+
+func TestOneTestWithoutPassingCandidate(t *testing.T) {
+	h := newHarness(t, config.Default(), "2\n\n\n\nq\n", nil)
+	// 桩改成只返回不通过的候选
+	h.app.onetestFn = func(context.Context, scan.Options, onetest.Deps, func(scan.Event)) (onetest.Result, error) {
+		return onetest.Result{
+			Info: egress.Info{IP: "203.0.113.7", ASN: "AS64500", Country: "SG"},
+			Report: &model.Report{
+				Version:  1,
+				Kind:     onetest.Kind,
+				Started:  time.Now().Add(-time.Second),
+				Finished: time.Now(),
+				Verdicts: []model.Verdict{{
+					Candidate: model.Candidate{IP: "203.0.113.9", Port: 443, Domain: "bad.test"},
+					Gates:     []model.Gate{{Name: "可达", Pass: false, Detail: "timeout"}},
+					Grade:     "-",
+				}},
+			},
+			Notes: []string{"阶段 1/2 · ASN 候选池 没有产出候选"},
+		}, nil
+	}
+
+	text := h.run(t)
+	if !strings.Contains(text, "最高推荐：未找到通过硬门槛的域名") {
+		t.Fatalf("没有通过候选时应明确说明，实际：\n%s", text)
+	}
+	if !strings.Contains(text, "没有产出候选") {
+		t.Fatalf("应输出阶段说明，实际：\n%s", text)
+	}
+}
+
+func TestOneTestCancelledBeforeStart(t *testing.T) {
+	h := newHarness(t, config.Default(), "2\nn\nq\n", nil)
+	text := h.run(t)
+
+	if h.onetestRuns != 0 {
+		t.Fatalf("未确认时不应执行，实际 %d 次", h.onetestRuns)
+	}
+	if !strings.Contains(text, "已取消") {
+		t.Fatalf("应提示已取消，实际：\n%s", text)
+	}
+}
+
+func TestUpdateInstallsNewVersion(t *testing.T) {
+	h := newHarness(t, config.Default(), "4\ny\n\nq\n", nil)
+	// 桩返回 v9.9.9，高于当前版本，走「发现新版本 → 安装成功」路径。
+	text := h.run(t)
+
+	for _, want := range []string{
+		"== 更新 ==", "当前版本 " + Version,
+		"发现新版本 v9.9.9", "已更新到 v9.9.9", "重启面板后生效",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("更新页应出现 %q，实际：\n%s", want, text)
+		}
+	}
+}
+
+func TestUpdateAlreadyLatest(t *testing.T) {
+	h := newHarness(t, config.Default(), "4\n\nq\n", nil)
+	h.app.checkUpdateFn = func(context.Context) (update.Release, error) {
+		return update.Release{Tag: "v" + Version}, nil
+	}
+	text := h.run(t)
+
+	if !strings.Contains(text, "已是最新") {
+		t.Fatalf("同版本应提示已是最新，实际：\n%s", text)
+	}
+}
+
+func TestUpdateFailureShowsFallback(t *testing.T) {
+	h := newHarness(t, config.Default(), "4\n\nq\n", nil)
+	h.app.checkUpdateFn = func(context.Context) (update.Release, error) {
+		return update.Release{}, errors.New("GitHub API 限流（403）")
+	}
+	text := h.run(t)
+
+	for _, want := range []string{"检查更新失败", "手动更新：curl -fsSL", "install.sh"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("失败时应给出兜底命令 %q，实际：\n%s", want, text)
 		}
 	}
 }
@@ -212,6 +423,18 @@ func TestPoolPagination(t *testing.T) {
 	}
 }
 
+func TestPoolHeadShowsTopPickForOneTest(t *testing.T) {
+	h := newHarness(t, config.Default(), "3\nq\n", sampleOneTestReport())
+	text := h.run(t)
+
+	if !strings.Contains(text, "一键测试") {
+		t.Fatalf("状态栏应标出一键测试，实际：\n%s", text)
+	}
+	if !strings.Contains(text, "最高推荐：best.test") {
+		t.Fatalf("一键测试的候选池头部应给出最高推荐，实际：\n%s", text)
+	}
+}
+
 func TestPoolDetail(t *testing.T) {
 	h := newHarness(t, config.Default(), "3\nd 2\n\nq\n", manyVerdicts(45))
 	text := h.run(t)
@@ -220,6 +443,15 @@ func TestPoolDetail(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("详情页应出现 %q，实际输出：\n%s", want, text)
 		}
+	}
+}
+
+func TestPoolEmptyHint(t *testing.T) {
+	h := newHarness(t, config.Default(), "3\nq\n", nil)
+	text := h.run(t)
+
+	if !strings.Contains(text, "先跑一次快速体检或一键测试") {
+		t.Fatalf("空池提示应更新，实际：\n%s", text)
 	}
 }
 
@@ -245,7 +477,7 @@ func TestExportWritesCSV(t *testing.T) {
 }
 
 func TestSettingsSavesConfig(t *testing.T) {
-	h := newHarness(t, config.Default(), "4\n8443\n\n\n\n\n\nq\n", nil)
+	h := newHarness(t, config.Default(), "5\n8443\n\n\n\n\n\nq\n", nil)
 	text := h.run(t)
 
 	if h.savedCfg == nil {
@@ -256,55 +488,6 @@ func TestSettingsSavesConfig(t *testing.T) {
 	}
 	if !strings.Contains(text, "已保存到") {
 		t.Fatalf("应提示保存路径，实际输出：\n%s", text)
-	}
-}
-
-func TestRunFormEmptyTarget(t *testing.T) {
-	h := newHarness(t, config.Default(), "1\n\nq\n", nil)
-	text := h.run(t)
-
-	if !strings.Contains(text, "请至少填一个目标") {
-		t.Fatalf("空目标应给出提示，实际输出：\n%s", text)
-	}
-	if h.scanCalls != 0 {
-		t.Fatalf("空目标不应触发扫描，实际调用 %d 次", h.scanCalls)
-	}
-}
-
-func TestRunOverLimitNeedsYes(t *testing.T) {
-	cfg := config.Default()
-	cfg.Limit = 2
-
-	cancel := newHarness(t, cfg, "2\n192.0.2.0/29\n\nno\nq\n", nil)
-	text := cancel.run(t)
-	if !strings.Contains(text, "超过上限") {
-		t.Fatalf("超上限应给出警告，实际输出：\n%s", text)
-	}
-	if cancel.scanCalls != 0 {
-		t.Fatalf("未输入 yes 不应开跑，实际调用 %d 次", cancel.scanCalls)
-	}
-
-	confirmed := newHarness(t, cfg, "2\n192.0.2.0/29\n\nyes\nq\n", nil)
-	confirmed.run(t)
-	if confirmed.scanCalls != 1 {
-		t.Fatalf("输入 yes 后应开跑一次，实际调用 %d 次", confirmed.scanCalls)
-	}
-}
-
-func TestRunSummaryAndSnapshot(t *testing.T) {
-	h := newHarness(t, config.Default(), "1\nexample.test\n\n\n\nq\n", nil)
-	text := h.run(t)
-
-	if h.scanCalls != 1 {
-		t.Fatalf("应开跑一次，实际调用 %d 次", h.scanCalls)
-	}
-	if h.savedSnap == nil || len(h.savedSnap.Verdicts) != 2 {
-		t.Fatalf("结束后应保存快照，实际 %+v", h.savedSnap)
-	}
-	for _, want := range []string{"共 2 条：通过 1，不通过 1", "OK  example.test", "候选池"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("输出应出现 %q，实际：\n%s", want, text)
-		}
 	}
 }
 
@@ -322,6 +505,22 @@ func TestDisplayWidth(t *testing.T) {
 	for _, c := range cases {
 		if got := displayWidth(c.in); got != c.want {
 			t.Fatalf("displayWidth(%q) = %d，期望 %d", c.in, got, c.want)
+		}
+	}
+}
+
+func TestStarText(t *testing.T) {
+	cases := map[string]string{
+		"A": "★★★★★",
+		"B": "★★★★☆",
+		"C": "★★★☆☆",
+		"D": "★★☆☆☆",
+		"-": "-",
+		"":  "-",
+	}
+	for grade, want := range cases {
+		if got := starText(grade); got != want {
+			t.Fatalf("starText(%q) = %q，期望 %q", grade, got, want)
 		}
 	}
 }
