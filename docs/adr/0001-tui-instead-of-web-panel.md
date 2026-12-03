@@ -1,5 +1,7 @@
 # 面板形态：菜单驱动的终端界面，不做 Web 面板
 
+> 状态：**实现形态**部分已被 [ADR-0005](0005-line-oriented-menu-panel.md) 取代（行式数字菜单取代 tview 全屏 TUI）；「不做 Web 面板、认证交给 SSH」的结论仍然有效。
+
 "面板"指在 VPS 上 `ssh` 登录后启动的 Menu-driven TUI（tview + tcell），没有 HTTP 服务、没有应用层登录或令牌，认证完全由 SSH 承担。目标用户是给自己的 VPS 挑一个伪装域名的运维，多一套 Web 栈只会多一份暴露面和一条前端工具链，对"选一个域名"这件事没有增益。
 
 ## Considered Options
